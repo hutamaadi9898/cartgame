@@ -49,28 +49,40 @@
 
     <section id="load-panel" class="load-panel" aria-labelledby="load-title" hidden>
       <header class="load-heading">
-        <h2 id="load-title">Load the cart</h2>
+        <h2 id="load-title">Pick or drag an item</h2>
         <p id="load-count"></p>
       </header>
-      <p id="load-hint" class="load-hint">Pick cargo, then tap a column to drop it.</p>
+      <div class="load-feedback">
+        <p id="load-hint" class="load-hint">Drag cargo onto the grid or tap an item below.</p>
+        <p id="load-status" class="status load-status" role="status"></p>
+      </div>
       <div id="deck-grid" class="deck-grid" tabindex="0" aria-label="Packing deck" aria-describedby="load-hint deck-keys">
         <div id="deck-cells" class="deck-cells" aria-hidden="true"></div>
+        <div id="deck-art" aria-hidden="true"></div>
+        <div id="deck-drop" aria-hidden="true">
+          <svg viewBox="0 0 20 20"><path d="M10 2v11m-5-5 5 5 5-5M3 13v4h14v-4"/></svg>
+          <span>Drop here</span>
+        </div>
         <div id="deck-columns" class="deck-columns"></div>
       </div>
       <p id="deck-keys" class="sr">Use Left and Right to pick a column, R to rotate and Enter to place. Escape opens the menu.</p>
-      <div class="deck-ends" aria-hidden="true"><span>Rear</span><span>Front</span></div>
       <div id="cargo-tray" class="cargo-tray" aria-label="Cargo"></div>
-      <p id="load-status" class="status load-status" role="status"></p>
       <div class="load-actions">
+        <p id="load-tip"></p>
         <button type="button" id="rotate" class="action secondary" disabled>
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 9a6 6 0 1 1 2 6M4 4v5h5"/></svg>
           <span>Rotate</span>
         </button>
-        <button type="button" id="undo" class="action secondary" disabled>Undo</button>
+        <button type="button" id="undo" class="action secondary" disabled>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 3 2 8l5 5M3 8h9a5 5 0 0 1 5 5v3"/></svg>
+          <span>Undo</span>
+        </button>
+        <button type="button" id="place" class="action primary" hidden>Place here</button>
         <button type="button" id="ride" class="action primary" disabled>Ride route</button>
       </div>
     </section>
 
+    <img id="drag-item" alt="" draggable="false" hidden>
     <section id="hud" class="hud" aria-label="Delivery status" hidden>
       <div class="hud-stats" id="hud-stats"></div>
       <p id="game-status" class="hud-status status" role="status"></p>
@@ -97,7 +109,6 @@
       <h2 id="result-title" tabindex="-1"></h2>
       <p id="result-note"></p>
       <dl id="result-stats"></dl>
-      <ul id="result-detail" class="result-detail"></ul>
       <p id="result-status" class="status" role="status"></p>
       <div class="result-actions">
         <button type="button" id="edit-load" class="action primary" hidden>Fix the load</button>
@@ -105,6 +116,7 @@
         <button type="button" id="watch-run" class="quiet">Watch run</button>
         <button type="button" id="result-menu" class="quiet">Main menu</button>
       </div>
+      <ul id="result-detail" class="result-detail"></ul>
       <div id="rescue-actions" class="rescue-actions" hidden>
         <button type="button" id="share-rescue" class="action secondary">Share rescue challenge</button>
         <button type="button" id="copy-rescue" class="quiet">Copy link</button>
@@ -124,16 +136,18 @@
       <button type="button" class="close" data-close aria-label="Close help"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
     </header>
     <div id="help-content" class="dialog-scroll help-content">
-      <p>Choose a route and fit the cargo on the deck. Then take the cart downhill and try to deliver everything.</p>
+      <p>Get all six items to the finish without breaking anything. Heavy cargo belongs at the bottom. Keep fragile items on top.</p>
       <dl>
         <dt>Place cargo</dt>
-        <dd>Select a piece, then tap a column. Cargo drops to the lowest supported spot.</dd>
+        <dd>Drag an item onto the grid, or tap the item and then tap the grid. It drops until something supports it.</dd>
         <dt>Rotate</dt>
         <dd>Tap <strong>Rotate</strong> or press <kbd>R</kbd> to turn the selected piece 90°.</dd>
-        <dt>Play by keyboard</dt>
-        <dd>Tab to the packing deck, use <kbd>←</kbd> and <kbd>→</kbd> to choose a column, then press <kbd>Enter</kbd>.</dd>
+        <dt>Change the load</dt>
+        <dd>Tap a checked item to unload it. Remove any items above it first, or use <strong>Undo</strong> to undo your last move. In a rescue, you can only move one item.</dd>
+        <dt>Keyboard</dt>
+        <dd>Select an item with Tab and Enter. Use <kbd>←</kbd> and <kbd>→</kbd> to choose a column, then press <kbd>Enter</kbd>.</dd>
         <dt>Ride</dt>
-        <dd>Watch what happens to your load. The rough spots on the route can shift or damage cargo.</dd>
+        <dd>The cart drives itself. Watch how bumps and turns affect the load you packed.</dd>
       </dl>
     </div>
     <footer><button type="button" class="action primary" data-close>Done</button></footer>

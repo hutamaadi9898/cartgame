@@ -5,14 +5,25 @@ import {extname,resolve,sep} from 'node:path'
 import {expect,test,type BrowserContext,type Page} from '@playwright/test'
 import {challengeURL,readChallengeURL,type RescueChallenge} from '../src/challenge'
 
-const failed:RescueChallenge={scenarioId:'orchard',placements:[
+// Captured from the original release. Regenerating with today's encoder could hide a migration break.
+const v1='1.WyJvcmNoYXJkIixudWxsLFtbImFwcGxlcyIsNSwwLDBdLFsiZWdncyIsNSwxLDBdLFsibWlsayIsNywxLDBdLFsidG9vbGJveCIsMiwwLDBdLFsiY3JvY2siLDgsMCwwXSxbImZsb3dlcnMiLDUsMiwwXV1d.ab5e9888'
+const failed:RescueChallenge={scenarioId:'orchard-v2',placements:[
   {id:'apples',x:5,y:0,turn:0}, {id:'eggs',x:5,y:1,turn:0}, {id:'milk',x:7,y:1,turn:0},
   {id:'toolbox',x:2,y:0,turn:0}, {id:'crock',x:8,y:0,turn:0}, {id:'flowers',x:5,y:2,turn:0},
 ]}
 const done={id:'flowers',x:0,y:0,turn:0} as const
+const state=(page:Page)=>page.evaluate(()=>Reflect.get(window,'__lastBump') as {
+  route:string;placements:RescueChallenge['placements'];renderer:string
+})
 const button=(page:Page,id:string)=>page.locator('#'+id)
 const cargo=(page:Page,id:string)=>page.locator(`#cargo-tray button[data-cargo="${id}"]`)
 const column=(page:Page,x:number)=>page.locator(`#deck-columns button[data-column="${x}"]`)
+
+function withoutWebGL(){
+  HTMLCanvasElement.prototype.getContext=new Proxy(HTMLCanvasElement.prototype.getContext,{
+    apply:(target,canvas,args)=>String(args[0]).includes('webgl')?null:Reflect.apply(target,canvas,args),
+  })
+}
 
 async function captureShare(context:BrowserContext,blockClipboard=false){
   await context.addInitScript(block=>{
@@ -35,7 +46,7 @@ async function enterRescue(page:Page,url:string){
   await page.goto(url)
   const ready=page.getByRole('button',{name:'Try rescue',exact:true})
   await expect(page.locator('#load-panel:visible').or(ready).first()).toBeVisible({timeout:30000})
-  if(await ready.isVisible())await ready.tap()
+  if(await ready.isVisible())await ready.click()
   await expect(button(page,'load-panel')).toBeVisible({timeout:30000})
   await expect(button(page,'ride')).toBeDisabled()
 }
@@ -44,12 +55,16 @@ test('played failure relays to a clean touch browser; only one cargo moves and a
   test.setTimeout(170000)
   await captureShare(page.context())
   await page.goto('/')
-  await page.locator('input[name=route][value=orchard]').check()
+  await expect(page.locator('input[name=route]:checked')).toHaveValue(failed.scenarioId)
   await button(page,'play').click()
   await expect(button(page,'load-panel')).toBeVisible({timeout:30000})
-  for(const p of failed.placements){
+  expect((await state(page)).route).toBe(failed.scenarioId)
+  for(const [i,p] of failed.placements.entries()){
     await cargo(page,p.id).click()
-    await column(page,p.x).click()
+    // Pointers aim at the center, links store the left edge. Aim above the preview itself.
+    const center=p.x+(p.id==='apples'||p.id==='toolbox'?1:0)
+    await column(page,center).click({position:{x:6,y:6}})
+    expect((await state(page)).placements).toEqual(failed.placements.slice(0,i+1))
   }
   await expect(button(page,'ride')).toBeEnabled()
   const standingStart=Date.now()
@@ -57,6 +72,7 @@ test('played failure relays to a clean touch browser; only one cargo moves and a
   await expect(button(page,'results-screen')).toBeVisible({timeout:65000})
   expect(Date.now()-standingStart).toBeGreaterThanOrEqual(20000)
   await expect(button(page,'result-stats')).toContainText(/5\s*(?:\/|of)\s*6/i)
+  await expect(button(page,'result-stats')).toContainText('694')
   const share=button(page,'share-rescue'),copy=button(page,'copy-rescue')
   await share.click()
   await expect.poll(async()=>(await relay(page)).offers.length).toBe(1)
@@ -86,6 +102,7 @@ test('played failure relays to a clean touch browser; only one cargo moves and a
     await phone.getByRole('button',{name:'Skip to results',exact:true}).tap()
     await expect(button(phone,'results-screen')).toBeVisible({timeout:25000})
     await expect(button(phone,'result-stats')).toContainText(/6\s*(?:\/|of)\s*6/i)
+    await expect(button(phone,'result-stats')).toContainText('848')
     await button(phone,'copy-rescue').tap()
     const field=button(phone,'rescue-url')
     await expect(field).toBeVisible()
@@ -99,6 +116,71 @@ test('played failure relays to a clean touch browser; only one cargo moves and a
     if(await retryIntro.isVisible())await retryIntro.tap()
     await expect(button(phone,'ride')).toBeDisabled()
   }finally{await recipient.close()}
+})
+
+test('a v1 rescue still scores 853 without WebGL, storage or native sharing, then exits to v2',async({page})=>{
+  const errors:string[]=[]
+  page.on('pageerror',err=>errors.push(err.message))
+  await page.addInitScript(withoutWebGL)
+  await page.addInitScript(()=>{
+    Object.defineProperty(window,'localStorage',{get(){throw new DOMException('Storage is blocked','SecurityError')}})
+    Object.defineProperty(navigator,'share',{value:undefined})
+  })
+  await enterRescue(page,'/?rescue='+v1)
+  expect(await state(page)).toMatchObject({route:'orchard',renderer:'compatibility',placements:failed.placements})
+  await expect(page.locator('#arena + canvas')).toBeVisible()
+  await cargo(page,done.id).click()
+  await column(page,done.x).click()
+  await button(page,'ride').click()
+  await page.getByRole('button',{name:'Skip to results'}).click()
+  const stats=button(page,'result-stats')
+  for(const value of ['6/6','853','5/6'])await expect(stats).toContainText(value)
+  await button(page,'share-rescue').click()
+  const link=button(page,'rescue-url')
+  await expect(link).toBeVisible()
+  expect(readChallengeURL(await link.inputValue())).toEqual({status:'valid',
+    challenge:{...failed,scenarioId:'orchard',attempt:done}})
+  await button(page,'result-menu').click()
+  expect(new URL(page.url()).searchParams.has('rescue')).toBe(false)
+  await expect(page.locator('input[name=route]:checked')).toHaveValue(failed.scenarioId)
+  expect(errors).toEqual([])
+})
+
+test.describe('UTC daily routes',()=>{
+  test.use({timezoneId:'Asia/Jakarta'})
+  test('the menu uses UTC, and both generations of dated links replay their own road after midnight',async({page,baseURL})=>{
+    // This case tests routing, not rendering. Avoid allocating four software GL contexts.
+    await page.addInitScript(withoutWebGL)
+    const day='2026-12-12',modern='daily2-'+day,legacy='daily-'+day
+    // Locally it is already the 13th. The route picker must still offer the 12th.
+    await page.clock.setFixedTime(new Date(day+'T23:59:00Z'))
+    await page.goto('/')
+    await button(page,'route-summary').click()
+    const daily=page.getByRole('radio',{name:/^Daily Delivery/})
+    await expect(daily).toHaveValue(modern)
+    await daily.check()
+    await button(page,'play').click()
+    await expect(button(page,'game-route')).toHaveText('Daily Delivery',{timeout:30000})
+    expect((await state(page)).route).toBe(modern)
+
+    await page.clock.setFixedTime(new Date('2026-12-13T00:01:00Z'))
+    await button(page,'pause').click()
+    expect((await state(page)).route).toBe(modern)
+    await button(page,'pause-menu').click()
+    await button(page,'route-summary').click()
+    await expect(daily).toHaveValue('daily2-2026-12-13')
+
+    // The same six pieces fit both roads on this date, but their physics differ.
+    for(const [scenarioId,expectedRoute,score] of [[modern,modern,'846'],[legacy,legacy,'853'],['daily',legacy,'853']]){
+      const date=scenarioId==='daily'?day:undefined
+      await page.goto(challengeURL(baseURL!,{...failed,scenarioId,date,attempt:done}))
+      await expect(button(page,'ride')).toBeEnabled({timeout:30000})
+      expect((await state(page)).route).toBe(expectedRoute)
+      await button(page,'ride').click()
+      await page.getByRole('button',{name:'Skip to results'}).click()
+      await expect(button(page,'result-stats')).toContainText(score)
+    }
+  })
 })
 
 test('geometry-invalid but checksummed rescue stays on menu',async({page,baseURL})=>{

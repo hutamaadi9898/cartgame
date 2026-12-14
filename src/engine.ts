@@ -7,7 +7,7 @@ export type CargoSpec = Readonly<{
 export type RoadKind = 'bump' | 'pothole' | 'brake' | 'hill'
 export type RoadEvent = Readonly<{ id: string; label: string; time: number; kind: RoadKind; strength: number }>
 export type Scenario = Readonly<{
-  id: string; title: string; description: string; seed: number; duration: number
+  id: string; title: string; description: string; seed: number; duration: number; revision?: 2
   board: Readonly<{ columns: number; rows: number }>
   cargo: readonly CargoSpec[]; road: readonly RoadEvent[]
 }>
@@ -61,7 +61,8 @@ const event = (id: string, label: string, time: number, kind: RoadKind, strength
 const make = (id: string, title: string, description: string, seed: number, duration: number,
   cargo: CargoSpec[], road: RoadEvent[]): Scenario =>
   Object.freeze({ id, title, description, seed, duration, board: BOARD, cargo: Object.freeze(cargo), road: Object.freeze(road) })
-export const SCENARIOS: readonly Scenario[] = Object.freeze([
+// Published rescue links pin all the original cargo, road, score and failure rules.
+const ORIGINALS: readonly Scenario[] = Object.freeze([
   make('orchard', 'Orchard Lane', 'Low bridges, loose gravel and one nasty rut.', 401, 23,
     [apple, eggs, milk, tools, crock, flowers], [
       event('gravel', 'Gravel lip', 4, 'bump', .76), event('rut', 'Orchard rut', 8, 'pothole', 1.02),
@@ -79,6 +80,18 @@ export const SCENARIOS: readonly Scenario[] = Object.freeze([
       event('last-bump', 'The last bump', 21, 'bump', 1.35)
     ])
 ])
+function routeV2(base: Scenario, description: string, strengths: readonly number[], cargo = base.cargo): Scenario {
+  const road = base.road.map((r, i) => event(r.id, r.label, r.time, r.kind, strengths[i]))
+  return Object.freeze({ ...base, id: base.id + '-v2', revision: 2, description,
+    cargo: Object.freeze(cargo), road: Object.freeze(road) })
+}
+export const SCENARIOS: readonly Scenario[] = Object.freeze([
+  routeV2(ORIGINALS[0], 'Keep weight off the eggs.', [.82, 1.09, .94, 1.29]),
+  routeV2(ORIGINALS[1], 'Hard stop. Brace the front edge.', [.94, 1.12, 1.43, 1.44]),
+  routeV2(ORIGINALS[2], 'Steep turns. Build low and wide.', [1.30, 1.27, 1.43, 1.12, 1.35],
+    [jars, lantern, tools, rope, flowers, clock])
+])
+
 function utcKey(value: string | Date): string | null {
   if (typeof value === 'string' && !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null
   const date = typeof value === 'string' ? new Date(value + 'T00:00:00Z') : value
@@ -91,23 +104,40 @@ function hash(value: string): number {
   for (const c of value) h = Math.imul(h ^ c.charCodeAt(0), 16777619)
   return h >>> 0
 }
+function dailyFor(day: string, original: boolean): Scenario {
+  const pool = original ? ORIGINALS : SCENARIOS
+  const seed = hash((original ? 'last-bump-v1:' : 'last-bump-v2:') + day), base = pool[seed % pool.length]
+  const rotate = (seed >>> 6) % base.cargo.length
+  const cargo = [...base.cargo.slice(rotate), ...base.cargo.slice(0, rotate)]
+  // Switch the order of the opening hazards, not just the crate list. Keep the
+  // checkpoint times and last impact fixed for the camera and rescue clock.
+  const hazards = [...base.road]
+  if (!original && (seed & 16)) [hazards[0], hazards[1]] = [hazards[1], hazards[0]]
+  const road = hazards.map((e, i) => {
+    const variation = ((seed >>> ((i * 5) % 23)) & 15) - 7
+    const strength = e.strength * (1 + variation * (original ? .010 : .006))
+    return event(e.id, e.label, base.road[i].time, e.kind, Math.round(strength * 1000) / 1000)
+  })
+  const route = make((original ? 'daily-' : 'daily2-') + day, 'Daily Delivery',
+    base.title + ' · ' + day + ' UTC', seed, base.duration, cargo, road)
+  return original ? route : Object.freeze({ ...route, revision: 2 })
+}
 export function dailyScenario(date: string | Date = new Date()): Scenario {
   const day = utcKey(date)
   if (!day) throw new RangeError('Use a valid UTC date (YYYY-MM-DD).')
-  const seed = hash('last-bump-v1:' + day), base = SCENARIOS[seed % SCENARIOS.length]
-  const rotate = (seed >>> 6) % base.cargo.length
-  const cargo = [...base.cargo.slice(rotate), ...base.cargo.slice(0, rotate)]
-  const road = base.road.map((e, i) => event(e.id, e.label, e.time, e.kind,
-    Math.round(e.strength * (1 + (((seed >>> ((i * 5) % 23)) & 15) - 7) * .010) * 1000) / 1000))
-  return make('daily-' + day, 'Daily Delivery', base.title + ' · ' + day + ' UTC', seed, base.duration, cargo, road)
+  return dailyFor(day, false)
 }
 export function getScenario(id: string, date?: string | Date): Scenario | undefined {
-  if (id === 'daily') return date === undefined || utcKey(date) ? dailyScenario(date) : undefined
-  if (id.startsWith('daily-')) {
-    const day = id.slice(6)
-    return utcKey(day) ? dailyScenario(day) : undefined
+  if (id === 'daily') {
+    const day = utcKey(date ?? new Date())
+    return day ? dailyFor(day, true) : undefined
   }
-  return SCENARIOS.find(s => s.id === id)
+  if (id.startsWith('daily-') || id.startsWith('daily2-')) {
+    const day = utcKey(id.slice(id.indexOf('-') + 1))
+    if (!day || (date !== undefined && utcKey(date) !== day)) return undefined
+    return dailyFor(day, id.startsWith('daily-'))
+  }
+  return SCENARIOS.find(s => s.id === id) ?? ORIGINALS.find(s => s.id === id)
 }
 
 type Geometry = { cells: readonly Cell[]; feet: readonly Cell[]; width: number; height: number; center: number }
@@ -151,21 +181,22 @@ function layoutOf(s: Scenario, placements: readonly Placement[], mustFit = true)
       cells.set(name, part)
     }
   }
-  if (mustFit) {
-    const anchored = new Set<Placed>()
-    for (let changed = true; changed;) {
-      changed = false
-      for (const item of items) {
-        if (anchored.has(item)) continue
-        if (supports(item, cells).some(support => !support.part || anchored.has(support.part))) {
-          anchored.add(item)
-          changed = true
-        }
+  if (mustFit && anchoredItems(items, cells).size !== items.length) return null
+  return { items, cells }
+}
+function anchoredItems(items: readonly Placed[], cells: Map<string, Placed>): Set<Placed> {
+  const anchored = new Set<Placed>()
+  for (let changed = true; changed;) {
+    changed = false
+    for (const item of items) {
+      if (anchored.has(item)) continue
+      if (supports(item, cells).some(support => !support.part || anchored.has(support.part))) {
+        anchored.add(item)
+        changed = true
       }
     }
-    if (anchored.size !== items.length) return null
   }
-  return { items, cells }
+  return anchored
 }
 function supports(part: Placed, cells: Map<string, Placed>): { x: number; part?: Placed }[] {
   const { x, y } = part.placement
@@ -203,7 +234,9 @@ export function suggestPlacement(s: Scenario, placements: readonly Placement[], 
   const choices = (turn === undefined ? turns : [turn]).flatMap(t =>
     Array.from({ length: s.board.columns }, (_, x) => dropPlacement(s, placements, id, x, t)))
     .filter((p): p is Placement => !!p)
-  return choices.sort((a, b) => a.y - b.y || a.turn - b.turn ||
+  // A suggested column is not a solver. Keep the chosen orientation on v2
+  // rather than silently rotating the next item onto a free patch of bed.
+  return choices.sort((a, b) => (s.revision === 2 ? a.turn - b.turn || a.y - b.y : a.y - b.y || a.turn - b.turn) ||
     Math.abs(a.x - (s.board.columns - 1) / 2) - Math.abs(b.x - (s.board.columns - 1) / 2) || a.x - b.x)[0] ?? null
 }
 
@@ -216,6 +249,75 @@ const hints: Record<BreakReason, string> = {
   crushed: 'Keep heavy cargo on the bed and fragile cargo out from under it.',
   shattered: 'Lower it on the cart and keep the whole base supported.'
 }
+// The same contact calculation drives the packing hint and the actual ride.
+// Touching at the foot can resist a slide but not a top-heavy overturn.
+function lateral(part: Placed, active: Map<string, Placed>, columns: number, coverage: number, horizontal: number) {
+  const { shape, placement: p, spec } = part
+  const direction = Math.sign(horizontal), force = Math.abs(horizontal)
+  const behindEdge = direction > 0 ? columns - p.x - shape.width : p.x
+  const exposed = behindEdge === 0
+  let sideContact = false, braced = false
+  for (const c of shape.cells) {
+    const side = active.get(key(p.x + c.x + direction, p.y + c.y))
+    if (side && side !== part) {
+      sideContact = true
+      if (c.y >= (shape.height - 1) / 2) braced = true
+    }
+  }
+  const slide = force * (.30 + .17 * p.y + .64 * (1 - coverage) + .08 * (shape.height / shape.width) + .22 * Number(exposed))
+    * (sideContact ? .30 : 1) / (.84 + .07 * spec.mass)
+  const slips = !sideContact && (exposed ? slide > 1.14 : behindEdge <= 1 && slide > 1.68)
+  return { slide, sideContact, braced, exposed, slips }
+}
+
+function weightAbove(part: Placed, active: Map<string, Placed>) {
+  const { shape, placement: p } = part
+  const above = new Set<Placed>()
+  for (const c of shape.cells) {
+    const other = active.get(key(p.x + c.x, p.y + c.y + 1))
+    if (other && other !== part) above.add(other)
+  }
+  return [...above].reduce((mass, item) => {
+    const feet = supports(item, active)
+    return mass + item.spec.mass * feet.filter(foot => foot.part === part).length / Math.max(1, feet.length)
+  }, 0)
+}
+
+/** One risk on the current board, never an auto-solve or a promise of success. */
+export function packingWarning(s: Scenario, placements: readonly Placement[]): string {
+  const layout = layoutOf(s, placements)
+  if (!layout) return ''
+  const { cells, items } = layout
+  if (s.revision !== 2) {
+    for (const part of items) {
+      if (part.spec.mass < 2.2) continue
+      for (const foot of supports(part, cells)) {
+        const below = foot.part?.spec
+        if (below && below.durability < 2.3) return part.spec.name + ' rests on ' + below.name.toLowerCase() + '. Keep heavy cargo low.'
+      }
+    }
+    return ''
+  }
+  const footing = items.map(part => ({ part, coverage: supports(part, cells).length / part.shape.feet.length }))
+  for (const road of s.road) {
+    const horizontal = terrain[road.kind][1] * road.strength
+    for (const { part, coverage } of footing) {
+      if (lateral(part, cells, s.board.columns, coverage, horizontal).slips)
+        return road.label + ': move ' + part.spec.name + ' inward.'
+    }
+  }
+  for (const part of items) {
+    if (weightAbove(part, cells) > part.spec.mass * 1.5)
+      return 'Crush risk. Take weight off ' + part.spec.name + '.'
+  }
+  for (const { part, coverage } of footing) {
+    if (coverage < .67 || (part.placement.y >= 2 && coverage < 1))
+      return part.spec.name + ' overhangs. Turn it or support its base.'
+  }
+  const high = items.find(part => part.placement.y >= 2 && part.spec.durability < 2.4)
+  return high ? 'Try a lower spot for ' + high.spec.name + '.' : ''
+}
+
 type Body = { part: Placed; damage: number; broken: boolean; fallen: boolean; fallAt: number; direction: number }
 type Reaction = { time: number; dx: number; dy: number; spin: number }
 type BodyTrack = Body & { history: { time: number; damage: number; broken: boolean }[]; reactions: Reaction[] }
@@ -236,6 +338,18 @@ function impacts(s: Scenario, layout: Layout, record: boolean): RunModel {
     const [verticalBase, horizontalBase] = terrain[road.kind]
     const vertical = verticalBase * road.strength, horizontal = horizontalBase * road.strength
     const direction = Math.sign(horizontal), force = Math.abs(horizontal)
+    const breakCargo = (b: BodyTrack, reason: BreakReason, hint = hints[reason]) => {
+      if (b.broken) return
+      b.broken = true
+      const { id, name } = b.part.spec
+      breaks.push(Object.freeze({ id, name, event: road.label, eventId: road.id, label: road.label,
+        kind: road.kind, time: road.time, reason, hint }))
+    }
+    const fall = (b: BodyTrack) => {
+      b.fallen = true
+      b.fallAt = road.time
+      b.direction = direction
+    }
     for (const b of bodies) {
       if (b.fallen) continue
       const { spec, shape, placement: p } = b.part
@@ -244,32 +358,22 @@ function impacts(s: Scenario, layout: Layout, record: boolean): RunModel {
       const supportCenter = under.length ? under.reduce((n, z) => n + z.x, 0) / under.length : p.x + shape.center - .9 * direction
       const eccentric = clamp((p.x + shape.center - supportCenter) * direction, -.6, 1.6)
       const orientedHeight = shape.height / shape.width
-      const exposed = direction > 0 ? p.x + shape.width >= s.board.columns : p.x === 0
-      const behindEdge = direction > 0 ? s.board.columns - p.x - shape.width : p.x
-      const sideContact = shape.cells.some(c => {
-        const side = active.get(key(p.x + c.x + direction, p.y + c.y))
-        return side && side !== b.part
-      })
-      const above = new Set<Placed>()
-      for (const c of shape.cells) {
-        const other = active.get(key(p.x + c.x, p.y + c.y + 1))
-        if (other && other !== b.part) above.add(other)
-      }
-      const load = [...above].reduce((mass, item) => {
-        const feet = supports(item, active)
-        return mass + item.spec.mass * feet.filter(foot => foot.part === b.part).length / Math.max(1, feet.length)
-      }, 0)
+      const { slide, sideContact, braced, exposed, slips } = lateral(b.part, active, s.board.columns, coverage, horizontal)
+      const load = weightAbove(b.part, active)
       const height = p.y + (shape.height - 1) * .25
       const leverage = (.13 + .24 * orientedHeight + .13 * p.y + .56 * (1 - coverage) + .35 * eccentric)
-      const slide = force * (.30 + .17 * p.y + .64 * (1 - coverage) + .08 * orientedHeight + .22 * Number(exposed))
-        * (sideContact ? .30 : 1) / (.84 + .07 * spec.mass)
-      const crush = vertical * load * (.17 + (spec.mass < 1 ? .06 : 0))
-      const tip = force * Math.max(.05, leverage) * (sideContact ? .56 : 1)
+      // In v2 a concentrated load can crush a lightweight item well before the
+      // final bump. A tall stack needs a high brace under abrupt braking.
+      const pressure = s.revision === 2 ? 1 + clamp((load / spec.mass - 1) * .38, 0, .95) : 1
+      const crush = vertical * load * (.17 + (spec.mass < 1 ? .06 : 0)) * pressure
+      const hardTurn = s.revision === 2 && force > 1.28 && !braced
+      const leverageGain = hardTurn ? 1 + Math.max(0, orientedHeight - 1) * .48 + Math.max(0, p.y - 1) * .20 : 1
+      const tip = force * Math.max(.05, leverage) * (sideContact ? (hardTurn ? .86 : .56) : 1) * leverageGain
       const shake = vertical * (.22 + .10 * height + .18 * (1 - coverage) + (exposed ? .08 : .01))
       const shockBudget = .71 * 4 / s.road.length * (s.road.length >= 5 ? .88 : 1)
       const bedDamping = p.y === 0 && coverage >= .6 ? .88 : 1
       const amount = crush * .85 + (tip + shake + slide * .13) * shockBudget * bedDamping
-      const falls = !under.length || (!sideContact && (exposed ? slide > 1.14 : behindEdge <= 1 && slide > 1.68))
+      const falls = !under.length || slips
       b.damage = Math.min(2 * spec.durability, b.damage + amount)
       if (record) b.reactions.push({ time: road.time,
         dx: direction * Math.min(.25, slide * .155), dy: Math.min(.26, vertical * (.08 + .04 * p.y + .07 * (1 - coverage))),
@@ -277,16 +381,24 @@ function impacts(s: Scenario, layout: Layout, record: boolean): RunModel {
       if (!b.broken && (b.damage >= spec.durability || falls)) {
         const reason: BreakReason = falls ? 'slid off' : crush > Math.max(tip, shake) ? 'crushed' :
           tip > shake * 1.15 ? 'tipped' : 'shattered'
-        b.broken = true
-        breaks.push(Object.freeze({ id: spec.id, name: spec.name, event: road.label, eventId: road.id, label: road.label,
-          kind: road.kind, time: road.time, reason, hint: hints[reason] }))
+        breakCargo(b, reason)
       }
-      if (falls) {
-        b.fallen = true
-        b.fallAt = road.time
-        b.direction = direction
+      if (falls) fall(b)
+    }
+    // Resolve support loss on this impact. Without this pass a piece can hang
+    // in the air for seconds, or count as delivered over a missing base.
+    if (s.revision === 2 && bodies.some(b => b.fallAt === road.time)) {
+      for (const b of bodies) if (b.fallAt === road.time) {
+        for (const c of b.part.shape.cells) active.delete(key(b.part.placement.x + c.x, b.part.placement.y + c.y))
       }
-      if (record) b.history.push({ time: road.time, damage: b.damage, broken: b.broken })
+      const anchored = anchoredItems(bodies.filter(b => !b.fallen).map(b => b.part), active)
+      for (const b of bodies) if (!b.fallen && !anchored.has(b.part)) {
+        breakCargo(b, 'slid off', 'Its support slid out. Brace the base or pack it lower.')
+        fall(b)
+      }
+    }
+    if (record) for (const b of bodies) if (b.fallAt >= road.time) {
+      b.history.push({ time: road.time, damage: b.damage, broken: b.broken })
     }
   }
   const survivors = bodies.filter(b => !b.broken)

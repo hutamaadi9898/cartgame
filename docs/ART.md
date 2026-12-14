@@ -5,7 +5,9 @@ The title photo and its recropped phone version are original ImageGen workbench 
 | Production files | Source brief |
 |---|---|
 | `public/art/title*.webp` | Editorial depot photograph, natural warm light, no words or brand. |
-| `public/art/hud-*.webp` | One original transparent six-part freight instrument sheet: orange action plate, petrol secondary plate, ivory button, dark instrument fascia, ivory receipt and marked status chip. Cropped to six WebP skins. |
+| `public/art/hud2-*.webp` | Second six-part ImageGen instrument sheet: safety-orange action, deep petrol secondary, and flat ivory printed skins. The first pass stays as a fallback. |
+| `public/art/deck-oak.webp` | Original worn oak flatbed material with faint grain, scratches and grime. Reused as a shallow Three.js bump map, not a baked shadow. |
+| `public/art/coast.webp` | Three original photographic horizon strips: orchard farms, working harbor, mountain road. Each sits behind distinct 3D foreground geometry, and has a procedural fallback. |
 | `public/art/thumb-*.webp` | Two original transparent six-part cargo catalogs, with matching object name, lighting and three-quarter view. Cropped to 12 icons. |
 | `public/art/{road,warehouse-wall,cardboard}.webp` | Three original diffuse material images for the 3D scene; no labels, lighting baked into direction, or third-party brand. |
 | `public/art/foliage.webp` | Generated tree silhouettes, registered into four atlas cells and placed behind the 3D foreground. The renderer keeps procedural trees when the atlas fails. |

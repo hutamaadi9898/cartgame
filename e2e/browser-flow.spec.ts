@@ -40,6 +40,10 @@ test('desktop keyboard gets from title help to an actual cargo placement, then u
   await by(page,'undo').focus()
   await page.keyboard.press('Enter')
   await expect.poll(()=>readCount(page)).toBe(before)
+  await expect(by(page,'deck-grid')).toBeFocused()
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press('Enter')
+  await expect.poll(()=>readCount(page)).not.toBe(before)
 })
 
 for(const [width,height] of [[390,844],[320,568],[667,375]] as const){

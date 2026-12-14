@@ -119,3 +119,11 @@ describe('sharing explicitly chosen by the player',()=>{
     expect(await shareChallenge(url,{device:{}})).toBe('manual')
   })
 })
+
+it('round-trips version-two UTC date ids and rejects impossible or contradictory days',()=>{
+  const base={scenarioId:'daily2-2026-12-14',placements:[{id:'apples',x:4,y:0,turn:0 as const}]}
+  const link=challengeURL('https://example.test/cart/',base)
+  expect(readChallengeURL(link)).toEqual({status:'valid',challenge:base})
+  expect(()=>challengeURL('https://example.test/cart/',{...base,scenarioId:'daily2-2026-02-29'})).toThrow()
+  expect(()=>challengeURL('https://example.test/cart/',{...base,date:'2026-12-15'})).toThrow()
+})

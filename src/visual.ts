@@ -1,3 +1,4 @@
+import { coastBackdrop, laneWear } from './coast'
 import * as T from 'three'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js'
@@ -21,7 +22,7 @@ export interface DepotFrame {
   t:number; cart:{distance:number;y:number;tilt:number;shove:number}
   cargo:readonly DepotCargoPose[]
 }
-export interface DepotViewOptions { quality?:'low'|'balanced'; reducedMotion?:boolean; roadTextureUrl?:string; warehouseTextureUrl?:string; cardboardTextureUrl?:string; foliageTextureUrl?:string; onVisualDirty?:()=>void }
+export interface DepotViewOptions { quality?:'low'|'balanced'; reducedMotion?:boolean; deckTextureUrl?:string; roadTextureUrl?:string; warehouseTextureUrl?:string; cardboardTextureUrl?:string; foliageTextureUrl?:string; panoramaTextureUrl?:string; onVisualDirty?:()=>void }
 export interface DepotGhost { id:string;x:number;y:number;turn:0|1|2|3;valid?:boolean }
 type V3=[number,number,number]
 type Piece={g:T.BufferGeometry;m:T.Material;p:V3;s:V3;r:V3}
@@ -36,7 +37,10 @@ function makeMatrix(p:V3,s:V3,r:V3){
   return matrix.compose(vertex,quat,vectorScale)
 }
 function finish(o:T.Object3D) {
-  o.traverse(node=>{if(node instanceof T.Mesh)node.geometry.dispose()})
+  o.traverse(node=>{
+    if(node instanceof T.InstancedMesh)node.dispose()
+    if(node instanceof T.Mesh)node.geometry.dispose()
+  })
   o.removeFromParent()
 }
 function rand(seed:number) {
@@ -53,8 +57,8 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
   scene.background=new T.Color(0xd6e2e6)
   scene.fog=new T.FogExp2(0xd9e1df,.025)
   const camera=new T.PerspectiveCamera(47,1,.06,100)
-  const hemi=new T.HemisphereLight(0xbfd5ee,0x6a4e35,1.03)
-  const sun=new T.DirectionalLight(0xffdcad,3.05)
+  const hemi=new T.HemisphereLight(0xcadcef,0x8a7557,1.37)
+  const sun=new T.DirectionalLight(0xffebcc,3.05)
   sun.castShadow=true
   sun.shadow.mapSize.set(1024,1024)
   Object.assign(sun.shadow.camera,{left:-7.0,right:7.0,top:6.0,bottom:-6.0,near:.2,far:23})
@@ -72,7 +76,7 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
   let quality=options.quality??'balanced',reduced=!!options.reducedMotion
   let mode:'load'|'ride'='ride', ghost:T.InstancedMesh|undefined
   let roadTexture:T.Texture|undefined,wallTexture:T.Texture|undefined,paperTexture:T.Texture|undefined
-  let foliageCutouts:T.Mesh|undefined,foliageContact:T.InstancedMesh|undefined,foliageFallback:T.Group|undefined
+  let foliageCutouts:T.Mesh|undefined,foliageContact:T.InstancedMesh|undefined
   let routeLook:'orchard'|'harbor'|'switchback'='orchard'
   let specs=new Map<string,DepotCargoSpec>()
   const pointer=new T.Vector2(),ray=new T.Raycaster(),pickPlane=new T.Plane(new T.Vector3(0,0,1),-.62)
@@ -85,12 +89,10 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
   const box=own(new T.BoxGeometry(1,1,1))
   const sphere=own(new T.SphereGeometry(.5,13,9))
   const cylinder=own(new T.CylinderGeometry(.5,.5,1,14))
-  const tire=own(new T.CylinderGeometry(.5,.5,1,22))
   const torus=own(new T.TorusGeometry(.38,.115,8,18))
   const round=own(new RoundedBoxGeometry(1,1,1,1,.068))
   const paperBox=own(new RoundedBoxGeometry(1,1,1,1,.032))
   const leaves=own(new T.SphereGeometry(.5,10,7))
-  const canopy=own(new T.SphereGeometry(.5,8,6))
   const flat=own(new T.CircleGeometry(.5,30))
   const standard=(color:number|string,roughness=.78,metalness=0,map?:T.Texture)=>{
     const m=new T.MeshStandardMaterial({color,roughness,metalness,map});mats.add(m);return m
@@ -146,20 +148,46 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
   })
   corrugation.colorSpace=T.NoColorSpace;corrugation.wrapS=corrugation.wrapT=T.RepeatWrapping
   corrugation.repeat.set(2.5,1)
+  // One neutral oak fallback. Real planks sample different strips of the oak
+  // photo, so repeated grain and knots never march down the side of the cart.
   const deckMap=painted(128,(c,n)=>{
     const next=rand(1218)
-    c.fillStyle='#3f4240';c.fillRect(0,0,n,n)
-    for(let i=0;i<1800;i++){c.fillStyle=i%3?'#a9a4a824':'#24282b32';c.fillRect(next()*n,next()*n,1+next()*5,.3+next()*1)}
-    for(let x=-6;x<n+12;x+=16)for(let y=-6;y<n+12;y+=16){
-      c.save();c.translate(x+(y%32?8:0),y);c.rotate((x+y)%32?PI/4:-PI/4)
-      c.fillStyle='#72766f54';c.fillRect(-4,-1.2,8,2.4);c.restore()
+    c.fillStyle='#9b805f';c.fillRect(0,0,n,n)
+    for(let i=0;i<640;i++){
+      c.fillStyle=i%3?'#ffe5b623':'#35261626'
+      c.fillRect(next()*n-36,next()*n,10+next()*72,.18+next()*.8)
     }
   })
-  const paintScuff=painted(128,(c,n)=>{
-    c.fillStyle='#a65635';c.fillRect(0,0,n,n)
+  const paintScuff=painted(256,(c,n)=>{
     const next=rand(32134)
-    for(let i=0;i<800;i++){c.fillStyle=i%4?'#dec5a325':'#4e2a211e';c.fillRect(next()*n,next()*n,.4+next()*3,.3+next()*1)}
+    const paint=c.createLinearGradient(0,0,0,n)
+    paint.addColorStop(0,'#67351c');paint.addColorStop(.06,'#f48220')
+    paint.addColorStop(.76,'#d75e12');paint.addColorStop(1,'#8f401c')
+    c.fillStyle=paint;c.fillRect(0,0,n,n)
+    // The exposed channel lips lose their paint before the centre.
+    for(let i=0;i<1250;i++){
+      const edge=next()**4
+      const y=(next()>.5?edge:1-edge)*n
+      c.fillStyle=next()<.65?'#3c312ba3':'#f7d7a272'
+      c.fillRect(next()*n,y,.25+next()*1.2,.8+next()*11)
+    }
+    for(let i=0;i<92;i++){
+      const x=next()*n,y=next()>.5?n-next()*22:next()*19
+      c.fillStyle=i%3?'#523524d9':'#5b564fe0'
+      c.fillRect(x,y,.85+next()*2.2,3+next()*30)
+      c.fillStyle='#ebc7998f';c.fillRect(x+.37,y-1,.86+next(),4+next()*7)
+    }
   })
+  const wearMap=painted(128,(c,n)=>{
+    c.fillStyle='#f9f9f9';c.fillRect(0,0,n,n)
+    const next=rand(3455)
+    for(let i=0;i<1300;i++){
+      const x=next()*n,y=next()*n
+      c.fillStyle=next()>.84?'#6556502d':'#89797124'
+      c.fillRect(x,y,.3+next()*3.1,.4+next()*1.6)
+    }
+  })
+
   const velvet=standard(0x292e2e,.92),lane=standard(0xa5a59e,.95,0,asphalt),slab=standard(0xbcb8a8,.96,0,concrete)
   const curb=standard(0x918e80,.94),nearWall=standard(0xafaaa0,.96,0,concrete)
   const foundation=standard(0xa9a08e,.98)
@@ -167,13 +195,17 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
   const darkSteel=standard(0x31434a,.78,.28),rim=standard(0x899597,.52,.42)
   const wall=standard(0x8b9ba1,.89,.06),frame=standard(0x435558,.76,.15)
   wall.bumpMap=corrugation;wall.bumpScale=.027
-  const deckMat=standard(0xadb3a8,.85,.08,deckMap)
+  const deckMat=standard(0xfff5e7,.83,0,deckMap)
+  optionalTexture(options.deckTextureUrl,texture=>{
+    deckMat.map=texture;deckMat.bumpMap=texture;deckMat.bumpScale=.009;deckMat.needsUpdate=true
+  })
   const garage=standard(0x586a73,.72,.19),glass=standard(0x789098,.26,.22)
   const plum=standard(0x77473b,.74),white=standard(0xf2e8ca,.83)
   const zinc=standard(0xd2b78b,.47,.35),amber=standard(0xe6a52f,.71)
   const warnDark=standard(0x2c3231,.82),planter=standard(0x5d7364,.96)
   const paint=standard(0xda9e3f,.79),rubber=standard(0x1d211f,.94)
-  const cartBody=standard(0xf3ddc7,.64,.24,paintScuff),cartRail=standard(0x777e7a,.65,.49)
+  const cartBody=standard(0xfff7ed,.55,.13,paintScuff),cartRail=standard(0x5b4435,.56,.29)
+  cartBody.bumpMap=paintScuff;cartBody.bumpScale=.0028
   const carton=standard(0xa87848,.91),tape=standard(0xac8b69,.81)
   const pulp=standard(0x9c8561,.91),egg=standard(0xf3e5cb,.57)
   const blue=standard(0x6b91a0,.25,.12),blueRing=standard(0x82a0aa,.32,.12)
@@ -181,7 +213,7 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
   const pack=standard(0x344047,.73,.09),packRib=standard(0x485756,.76)
   const damage=standard(0x693026,.95)
   const blackPaint=standard(0x252b29,.88)
-  const redWood=standard(0x863f2c,.91)
+  const redWood=standard(0xa84b35,.86)
   const paleWood=standard(0x9e7650,.93)
   const plumSkin=standard(0x8e2922,.46)
   const redSkin=standard(0xb84b31,.39)
@@ -193,14 +225,11 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
   const foliageSun=standard(0x657b47,.95)
   const flower=standard(0xd7b55d,.79)
   const flowerRed=standard(0xb75d51,.81)
-  const flowerCream=standard(0xd9c4a3,.89)
-  const tool=standard(0x657477,.61,.23)
+  const tool=standard(0x667c76,.61,.23)
   const toolDark=standard(0x455457,.66,.17)
   const hemp=standard(0xa5855d,.97)
   const jam=standard(0x7f3335,.59)
-  const cloth=standard(0x92a1a6,.95)
   const brass=standard(0xa58455,.54,.36)
-  const lanternGlass=standard(0xb49d69,.24,.10)
   const canvasEarth=standard(0x69674b,.91)
   const iron=standard(0x3a4345,.80,.27)
   const walnut=standard(0x694634,.72)
@@ -215,19 +244,61 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
   }
   const ghostMaterial=new T.MeshBasicMaterial({color:0x7fe3b2,transparent:true,opacity:.38,depthWrite:false})
   mats.add(ghostMaterial)
-  const foliageMat=new T.MeshBasicMaterial({color:0xf1f0da,alphaTest:.35,toneMapped:false})
+  const foliageMat=new T.MeshBasicMaterial({color:0xcfcfb9,alphaTest:.25,transparent:true,depthWrite:false,toneMapped:false})
   mats.add(foliageMat)
   optionalTexture(options.foliageTextureUrl,texture=>{
     // One photographic atlas; static distant geometry has no actor or shadow update.
     texture.wrapS=texture.wrapT=T.ClampToEdgeWrapping
     foliageMat.map=texture;foliageMat.needsUpdate=true
-    if(foliageFallback)foliageFallback.visible=false
     if(foliageCutouts)foliageCutouts.visible=true
     if(foliageContact)foliageContact.visible=true
   })
+  const panorama=coastBackdrop()
+  scene.add(panorama.mesh)
+  mats.add(panorama.mesh.material);bases.add(panorama.mesh.geometry)
+  optionalTexture(options.panoramaTextureUrl,texture=>{
+    panorama.load(texture);scene.background=null
+  })
+  const laneOverlay=laneWear()
+  texs.add(laneOverlay);atlasCount++
+  const worn=new T.MeshStandardMaterial({map:laneOverlay,roughness:.86,transparent:true,depthWrite:false})
+  mats.add(worn)
+  const timber=standard(0x7c664e,.90),sunwood=standard(0x8e7350,.88)
+  // A single finish introduces edge darkening, stains and chips to the entire
+  // instanced roadside without extra calls per rail, curb or hardware part.
+  const patina=painted(128,(c,n)=>{
+    const next=rand(6991),gradient=c.createLinearGradient(0,0,0,n)
+    gradient.addColorStop(0,'#cbced1');gradient.addColorStop(.13,'#faf9f8')
+    gradient.addColorStop(.67,'#edebe8');gradient.addColorStop(1,'#afa99e')
+    c.fillStyle=gradient;c.fillRect(0,0,n,n)
+    for(let i=0;i<1740;i++){
+      const x=next()*n,y=next()*n
+      c.fillStyle=i%3?'#5643363e':'#fffbec76'
+      c.fillRect(x,y,.3+next()*2,.3+next()*3.6)
+    }
+    for(let i=0;i<65;i++){
+      c.fillStyle=i%4?'#342d241e':'#fffbea77'
+      c.fillRect(next()*n,next()*n,.28+next(),next()*26)
+    }
+  })
+  const fieldMatte=standard(0xffffff,.85,.02,patina),fieldSteel=standard(0xffffff,.54,.31,patina)
+  const kerbProfile=new T.Shape()
+  kerbProfile.moveTo(-.5,-.5);kerbProfile.lineTo(.5,-.5)
+  kerbProfile.lineTo(.5,.36);kerbProfile.lineTo(.42,.5)
+  kerbProfile.lineTo(-.42,.5);kerbProfile.lineTo(-.5,.36);kerbProfile.closePath()
+  const kerb=own(new T.ExtrudeGeometry(kerbProfile,{depth:1,bevelEnabled:false}))
+  kerb.translate(0,0,-.5);kerb.rotateY(PI/2)
+  const kerbUV=kerb.getAttribute('uv'),kerbPos=kerb.getAttribute('position')
+  for(let i=0;i<kerbUV.count;i++){
+    const y=kerbPos.getY(i),z=kerbPos.getZ(i)
+    kerbUV.setXY(i,.5+kerbPos.getX(i),y<0?.05:.5+z*.75)
+  }
+  const dockRope=own(new T.TorusGeometry(.39,.095,5,13))
+  const ridgeRubber=standard(0x41413e,.87,.02,patina)
+  const rampSteel=standard(0x6b7778,.67,.29,patina)
   function repeatRoad(){
     const repeat=Math.max(1,(routeEnd+34)/3.7)
-    asphalt.repeat.set(repeat,2.5);roadTexture?.repeat.set(repeat,2.5)
+    asphalt.repeat.set(repeat,1.55);roadTexture?.repeat.set(repeat,1.55)
   }
   function optionalTexture(url:string|undefined,onload:(texture:T.Texture)=>void){
     if(!url)return
@@ -238,7 +309,7 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
     },undefined,()=>{})
   }
   optionalTexture(options.roadTextureUrl,texture=>{
-    roadTexture=texture;repeatRoad();lane.map=texture;lane.color.setHex(0xbabdb0);lane.needsUpdate=true
+    roadTexture=texture;repeatRoad();lane.map=texture;lane.color.setHex(0xbfc5c8);lane.needsUpdate=true
   })
   optionalTexture(options.warehouseTextureUrl,texture=>{
     wallTexture=texture;texture.repeat.set(2.5,1)
@@ -256,13 +327,38 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
     const key=text+ink+bg
     const existing=signs.get(key);if(existing)return existing
     const map=painted(256,(c,s)=>{
+      if(['BRAKE','POTHOLE','HILL','BUMP'].includes(text)){
+        const stop=text==='BRAKE',n=stop?8:4
+        const polygon=(r:number)=>{
+          c.beginPath()
+          for(let i=0;i<n;i++){
+            const a=(i+(stop?.5:0))*2*PI/n
+            c.lineTo(s/2+r*Math.cos(a),s/2+r*Math.sin(a))
+          }
+          c.closePath()
+        }
+        polygon(125);c.fillStyle=stop?'#a93d31':'#eeaf40';c.fill()
+        c.strokeStyle=stop?'#fff6e8':'#282c29';c.lineWidth=7;polygon(110);c.stroke()
+        c.fillStyle=c.strokeStyle
+        if(stop){
+          c.textAlign='center';c.textBaseline='middle';c.font='900 72px Arial';c.fillText('STOP',128,131,173)
+        }else if(text==='HILL'){
+          c.beginPath();c.moveTo(65,160);c.lineTo(170,90);c.lineTo(170,160);c.fill()
+        }else{
+          c.beginPath();c.moveTo(61,132);c.lineTo(83,132)
+          if(text==='BUMP')c.bezierCurveTo(107,82,149,82,173,132)
+          else {c.lineTo(107,132);c.bezierCurveTo(109,173,147,173,149,132);c.lineTo(173,132)}
+          c.lineTo(195,132);c.lineWidth=16;c.lineJoin='round';c.stroke()
+        }
+        return
+      }
       c.fillStyle=bg;c.fillRect(0,0,s,s)
       c.strokeStyle=ink;c.lineWidth=2.2;c.strokeRect(12,12,s-24,s-24)
       c.textAlign='center';c.textBaseline='middle';c.fillStyle=ink
-      c.font='700 44px system-ui';c.fillText(text,s/2,s/2,s-40)
-      c.fillRect(40,178,s-80,3)
+      c.font='900 135px system-ui';c.fillText(text,s/2,s/2-11,s-50)
+      c.fillRect(40,197,s-80,5)
     })
-    const mat=standard(0xffffff,.86,0,map);signs.set(key,mat);return mat
+    const mat=standard(0xffffff,.86,0,map);mat.alphaTest=.45;signs.set(key,mat);return mat
   }
   const shadowMap=painted(96,(c,s)=>{
     const a=c.createRadialGradient(s/2,s/2,0,s/2,s/2,s*.49)
@@ -275,7 +371,11 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
   mats.add(foliageContactMat)
   const shadow=new T.Mesh(new T.PlaneGeometry(1,1),fakeShadowMat)
   shadow.rotation.x=-PI/2;shadow.position.y=.012;shadow.renderOrder=2
-  scene.add(shadow)
+  const wheelContactMat=new T.MeshBasicMaterial({map:shadowMap,transparent:true,depthWrite:false,toneMapped:false})
+  const wheelContacts=new T.InstancedMesh(new T.PlaneGeometry(1,1),wheelContactMat,4)
+  wheelContacts.renderOrder=3
+  mats.add(wheelContactMat);bases.add(wheelContacts.geometry)
+  scene.add(shadow,wheelContacts)
 
   function p(list:Piece[],m:T.Material,xyz:V3,scale:V3,g:T.BufferGeometry=box,r:V3=ZERO){list.push({g,m,p:xyz,s:scale,r})}
   function merge(group:T.Group,list:Piece[],casts=false,receives=true,shadowLimit=2){
@@ -313,7 +413,9 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
   function instances(group:T.Group,list:Piece[],casts=false){
     const table=new Map<T.Material,Map<T.BufferGeometry,Piece[]>>()
     for(const piece of list){
-      let byG=table.get(piece.m);if(!byG)table.set(piece.m,byG=new Map())
+      const m=piece.m
+      const finish=m instanceof T.MeshStandardMaterial&&finishBand(m)!==m?(m.metalness>.2?fieldSteel:fieldMatte):m
+      let byG=table.get(finish);if(!byG)table.set(finish,byG=new Map())
       let batch=byG.get(piece.g);if(!batch)byG.set(piece.g,batch=[])
       batch.push(piece)
     }
@@ -321,6 +423,7 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
       const mesh=new T.InstancedMesh(geo.clone(),m,pieces.length)
       for(let i=0;i<pieces.length;i++){
         const x=pieces[i]!;mesh.setMatrixAt(i,makeMatrix(x.p,x.s,x.r))
+        if(m!==x.m&&x.m instanceof T.MeshStandardMaterial)mesh.setColorAt(i,x.m.color)
       }
       mesh.computeBoundingSphere();mesh.receiveShadow=true;mesh.castShadow=casts
       group.add(mesh)
@@ -334,7 +437,7 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
   function signboard(group:T.Group,text:string,x:number,y:number,z:number,w:number,h:number,ink?:string,bg?:string)
   {
     const m=new T.Mesh(new T.PlaneGeometry(w,h),sign(text,ink,bg))
-    m.position.set(x,y,z);group.add(m)
+    m.position.set(x,y,z);m.rotation.y=-.43;group.add(m)
   }
   function profile(x:number,z:number,m:T.Material,width:number,verts:readonly [number,number][]){
     const shape=new T.Shape()
@@ -342,6 +445,8 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
     for(const a of verts.slice(1))shape.lineTo(...a)
     shape.closePath()
     const g=new T.ExtrudeGeometry(shape,{depth:width,bevelEnabled:false})
+    const uv=g.getAttribute('uv'),verts3=g.getAttribute('position')
+    for(let i=0;i<uv.count;i++)uv.setXY(i,verts3.getZ(i)/width,.5+verts3.getX(i)*.4)
     const mesh=new T.Mesh(g,m);mesh.position.set(x,-.005,z-width/2)
     mesh.receiveShadow=true;route.add(mesh)
   }
@@ -352,9 +457,11 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
     for(const {x,y,z,h,w,yaw,tile} of trees){
       const dx=Math.cos(yaw)*w*.5,dz=-Math.sin(yaw)*w*.5,j=position.length/3
       const u=(tile%2)*.5,v=(tile<2?.5:0)
-      // Atlas cells are square with transparent gutters and feet 4% up from bottom.
+      // The pine has a stray branch from its adjacent cell. Its clean bounds are
+      // x = 76..298, y = 300..600; keep the trunk on its physical contact point.
+      const cut=tile===2?.125:0
       position.push(x-dx,y-h*.04,z-dz,x+dx,y-h*.04,z+dz,x+dx,y+h*.96,z+dz,x-dx,y+h*.96,z-dz)
-      uv.push(u,v,u+.5,v,u+.5,v+.5,u,v+.5)
+      uv.push(u+cut,v,u+.5,v,u+.5,v+.5,u+cut,v+.5)
       indices.push(j,j+1,j+2,j,j+2,j+3)
     }
     const g=new T.BufferGeometry()
@@ -366,98 +473,112 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
     return mesh
   }
   function structure(events:readonly DepotRoadEvent[],eventDistance?:(event:DepotRoadEvent)=>number){
-    const length=routeEnd+34,left=-12,end=left+length
+    const length=routeEnd+34,left=-12,end=left+length,center=left+length/2
+    const orchard=routeLook==='orchard',port=routeLook==='harbor'
     repeatRoad()
-    concrete.repeat.set(Math.max(1,length/4.6),1)
-    plane(route,left+length/2,0,length+12,27,foundation,-.065)
-    plane(route,left+length/2,0,length,5.75,lane)
-    plane(route,left+length/2,-3.79,length,1.96,slab,.065)
-    plane(route,left+length/2,3.88,length,2.02,slab,.044)
-    const pieces:Piece[]=[],shadowPieces:Piece[]=[],next=rand(14312)
-    const fallback:Piece[]=[],trees:PhotographicTree[]=[]
-    p(pieces,curb,[left+length/2,.038,-2.85],[length,.15,.18])
-    p(pieces,curb,[left+length/2,.024,2.85],[length,.12,.16])
-    for(let x=left;x<end;x+=2.8){
-      for(const z of [-3.74,3.78])p(pieces,mortar,[x,.067,z],[.021,.007,1.72])
-      p(pieces,white,[x,.006,1.97],[1.11,.006,.052])
-      if(x%3<1.5)p(pieces,plum,[x,.008,-2.60],[.74,.009,.088])
+    laneOverlay.repeat.x=length/17.3
+    concrete.repeat.set(Math.max(1,length/3.2),.90)
+    plane(route,center,0,length,5.72,lane)
+    plane(route,center,0,length,5.72,worn,.003)
+    plane(route,center,-3.57,length,1.57,slab,.074)
+    plane(route,center,4.28,length,2.96,slab,.052)
+    slab.color.setHex(orchard?0xa59978:port?0xc1bfb0:0xa29880)
+    const pieces:Piece[]=[],shadowPieces:Piece[]=[],next=rand(port?26531:orchard?14312:35887)
+    const trees:PhotographicTree[]=[]
+    const contacts:V3[]=[]
+    // Short concrete kerbs, expansion joints and dock drains are measured in
+    // world units. The edge truncates in front of the photograph, not behind it.
+    p(pieces,mortar,[center,.014,-2.80],[length,.135,.20])
+    p(pieces,mortar,[center,.008,2.80],[length,.110,.20])
+    p(pieces,curb,[center,.073,-4.31],[length,.13,.13])
+    for(let x=left;x<end;x+=1.55){
+      for(const side of [-1,1]){
+        const h=(side===1?.098:.12)+next()*.016
+        p(pieces,next()>.28?curb:foundation,[x+.77,h*.5,side*2.8],[1.53,h,.206],kerb)
+      }
     }
-    for(let x=left+4,i=0;x<end;x+=7.6,i++){
-      const z=-6.6-(i%3)*.9,h=3.45+(i%4)*.42
-      if(routeLook==='orchard'&&i%4===1){
-        p(pieces,canvasEarth,[x,.08,-5.28],[7.33,.17,2.08])
-        p(pieces,curb,[x,.18,-4.31],[7.42,.25,.12])
-        p(pieces,paleWood,[x,1.05,-6.54],[7.34,2.08,.15])
-        for(const offset of [-2.37,.85]) {
-          const tx=x+offset,tz=-5.52,far=offset<0
-          trees.push({x:tx,y:.16,z:tz,h:far?3.89:3.49,w:far?3.85:3.62,yaw:far?-.32:-.12,tile:far?0:3})
-          p(fallback,walnut,[tx,.77,tz],[.17,1.49,.18],cylinder,[0,0,-.06])
-          p(fallback,walnut,[tx-.17,1.21,tz],[.11,.69,.12],cylinder,[0,0,.63])
-          p(fallback,walnut,[tx+.18,1.25,tz-.10],[.095,.65,.10],cylinder,[0,0,-.56])
-          for(let j=0;j<7;j++){
-            const a=j*PI*.786
-            p(fallback,j%3===0?foliageSun:foliage,[tx+Math.sin(a)*.62,1.81+(j%3)*.27,tz+Math.cos(a)*.42],
-              [.99+next()*.42,.87+next()*.43,.84+next()*.40],canopy,[0,next()*PI,0])
-          }
+    for(let x=left;x<end;x+=3.1){
+      for(const side of [-1,1])p(pieces,mortar,[x,side===1?.053:.075,side*3.59],[.015,.005,1.57])
+    }
+    for(let x=left+4.3;x<end;x+=10.85){
+      p(pieces,warnDark,[x,.009,-2.49],[.66,.015,.265])
+      for(let j=-5;j<=5;j++)p(pieces,metal,[x+j*.056,.019,-2.49],[.023,.011,.233])
+    }
+    if(orchard){
+      // Split-rail orchard fencing: aged, slightly uneven timber with iron ties.
+      for(let x=left;x<end;x+=3.75){
+        const h=.86+next()*.14
+        p(shadowPieces,walnut,[x,.073+h/2,-4.075],[.112,h,.123],box,[0,next()*.1,-.04+next()*.08])
+        p(pieces,darkSteel,[x,h+.064,-4.075],[.133,.053,.14])
+        contacts.push([x,.078,-4.06])
+        for(const y of [.385,.802]){
+          p(pieces,next()>.5?timber:sunwood,[x+1.875,y,-4.143],[3.73,.097,.053],box,[0,0,next()*.011-.0055])
+          p(pieces,darkSteel,[x,y,-4.008],[.041,.04,.016])
         }
-        signboard(route,'ORCHARD',x-.43,1.46,-4.42,1.52,.52,'#e9dfc8','#4a5b44')
-        p(pieces,amber,[x+1.8,.31,-3.13],[.16,.54,.16],cylinder)
-        continue
       }
-      if(routeLook==='harbor'&&i%5===1){
-        trees.push({x:x+2.94,y:-.06,z:-11.9,w:5.7,h:5.2,yaw:-.37,tile:1})
-      }else if(routeLook==='switchback'&&i%4===0){
-        trees.push({x:x+2.8,y:-.06,z:-12.3,w:6.1,h:6.2,yaw:-.24,tile:2})
-        trees.push({x:x-1.0,y:-.06,z:-12.65,w:5.5,h:5.5,yaw:-.44,tile:2})
+    }else if(port){
+      // The harbor is an open, working quay. No fence disguises the water line.
+      p(pieces,mortar,[center,.103,-4.09],[length,.19,.40])
+      for(let x=left;x<end;x+=1.2){
+        p(pieces,warnDark,[x,.17,-3.89],[1.2,.051,.055])
+        p(pieces,paint,[x-.36,.17,-3.855],[.47,.051,.023])
       }
-      p(pieces,routeLook==='switchback'&&i%3===2?nearWall:wall,[x,h/2,z],[7.28,h,4.72])
-      const front=z+2.37
-      p(pieces,nearWall,[x,.15,front],[7.28,.28,.14])
-      p(pieces,frame,[x,h-.21,front+.07],[7.35,.28,.16])
-      p(pieces,metal,[x,h+.005,z],[7.6,.16,4.98])
-      if(i%3!==2){
-        p(pieces,blackPaint,[x,1.34,front+.012],[2.42,2.56,.08])
-        p(pieces,garage,[x,1.23,front+.076],[2.18,2.27,.052])
-        for(let j=0;j<13;j++)p(pieces,frame,[x,.21+j*.17,front+.11],[2.16,.021,.018])
-        for(const offset of [-1.17,1.17])p(pieces,rim,[x+offset,1.31,front+.128],[.116,2.56,.11])
-        p(shadowPieces,darkSteel,[x,2.72,front+.45],[3.31,.14,.82])
-        p(pieces,blackPaint,[x,2.52,front+.123],[2.24,.128,.047])
-        p(pieces,amber,[x,2.65,front+.85],[3.28,.044,.04])
-        if(i<3||i%4===0)signboard(route,routeLook==='harbor'?'QUAY '+String(i+1).padStart(2,'0'):routeLook==='switchback'?'SUPPLY':'BAY '+String(i+1).padStart(2,'0'),x+1.99,2.15,front+.10,.86,.43)
-      }else{
-        for(const xoff of [-1.5,-.15,1.17]){
-          p(pieces,darkSteel,[x+xoff,2.19,front+.07],[1.16,1.01,.12])
-          p(pieces,glass,[x+xoff,2.19,front+.15],[.96,.81,.067])
-          p(pieces,rim,[x+xoff,2.19,front+.19],[.037,.84,.02])
+      for(let x=left+.24;x<end;x+=5.73){
+        p(shadowPieces,darkSteel,[x,.173,-3.82],[.43,.216,.426],cylinder)
+        p(pieces,blackPaint,[x,.327,-3.82],[.27,.285,.277],cylinder)
+        p(pieces,paint,[x,.464,-3.82],[.409,.091,.405],cylinder)
+        p(pieces,metal,[x,.516,-3.82],[.327,.019,.318],cylinder)
+        for(const dx of [-.19,.19])p(pieces,rim,[x+dx,.128,-3.628],[.04,.087,.04])
+        contacts.push([x,.077,-3.76])
+        if(next()<.51)for(let j=0;j<3;j++)
+          p(pieces,hemp,[x+.54,.113+j*.047,-3.553],[.55-j*.024,.56-j*.032,.28],dockRope,[PI/2,0,.26])
+      }
+    }else{
+      // Two rolled flanges on a weathered steel safety rail, with reflectors.
+      for(let x=left;x<end;x+=3.33){
+        for(const y of [.47,.716]){
+          p(pieces,rim,[x+1.665,y,-3.69],[3.325,.078,.067])
+          p(pieces,darkSteel,[x+1.665,y-.044,-3.715],[3.325,.034,.052])
         }
-        p(pieces,plum,[x+.3,.75,front+.08],[3.45,.78,.12])
+        p(pieces,metal,[x+1.665,.588,-3.72],[3.325,.186,.04])
       }
-      for(const o of [-2.92,2.92]){
-        p(pieces,frame,[x+o,h*.55,front+.15],[.13,h*.90,.18],cylinder)
-        p(pieces,zinc,[x+o,h-.74,front+.26],[.36,.2,.19])
-        p(pieces,amber,[x+o*.68,.34,-3.19],[.16,.58,.16],cylinder)
-        p(pieces,warnDark,[x+o*.68,.49,-3.19],[.167,.094,.167],cylinder)
+      for(let x=left+1.57;x<end;x+=3.33){
+        p(shadowPieces,darkSteel,[x,.439,-3.84],[.106,.756,.15])
+        p(pieces,white,[x,.83,-3.828],[.111,.14,.13])
+        p(pieces,amber,[x,.83,-3.754],[.082,.064,.033])
+        p(pieces,frame,[x,.13,-3.835],[.21,.11,.211])
+        p(pieces,frame,[x,.6,-3.696],[.037,.155,.014])
+        p(pieces,rim,[x,.6,-3.681],[.055,.055,.02])
+        contacts.push([x,.078,-3.832])
       }
-      if(i%3===0){
-        const ox=x+2.85, oz=-3.68
-        p(pieces,mortar,[ox,.105,oz],[.95,.19,.72])
-        for(let j=0;j<4;j++)p(pieces,carton,[ox+(j%2===0?-.21:.21),.37+Math.floor(j/2)*.34,oz],[.395,.333,.61])
-        for(const dx of [-.21,.21])p(pieces,tape,[ox+dx,.879,oz],[.05,.015,.61])
-      }else if(i%3===1){
-        p(pieces,planter,[x+2.86,.40,-3.72],[.62,.53,.53],cylinder)
-        for(let j=0;j<6;j++)p(pieces,planter,[x+2.86+(next()-.5)*.55,.76+next()*.28,-3.72+(next()-.5)*.4],[.23,.42,.27],sphere,[0,next()*PI,next()-.5])
+    }
+    // Near trees are sparse and genuinely pass in front of the distant rows.
+    // A missing atlas leaves a clean view instead of spawning low-poly blobs.
+    if(!port){
+      for(let x=-3.65;x<end;x+=orchard?8+next()*8:10+next()*11){
+        const h=(orchard?2.24:2.88)+next()*(orchard?.92:1.23)
+        const tile:PhotographicTree['tile']=orchard?(next()<.45?0:3):2
+        trees.push({x,y:.115,z:orchard?-4.25:-4.074,h,w:h*(orchard?.89+next()*.12:.667+next()*.10),yaw:-.45+next()*.37,tile})
       }
-      if(i%3===0){
-        p(pieces,darkSteel,[x-3.15,1.72,-3.13],[.105,3.22,.105],cylinder)
-        p(pieces,darkSteel,[x-3.15,3.26,-2.81],[.107,.11,.68])
-        p(pieces,rim,[x-3.15,3.21,-2.48],[.31,.10,.31])
+    }
+    if(contacts.length){
+      const seats=new T.InstancedMesh(new T.PlaneGeometry(1,1),foliageContactMat,contacts.length*2)
+      for(let i=0;i<contacts.length;i++){
+        const [x,y,z]=contacts[i]
+        seats.setMatrixAt(i*2,makeMatrix([x,y,z],[.52,.35,1],[-PI/2,0,0]))
+        seats.setMatrixAt(i*2+1,makeMatrix([x+.32,y,z-.09],[1.25,.31,1],[-PI/2,0,.22]))
       }
+      seats.computeBoundingSphere();route.add(seats)
     }
     for(const ev of events) {
       const x=finite(eventDistance?.(ev)??ev.time*4)
       if(ev.kind==='bump'){
-        profile(x,0,velvet,4.63,[[-.46,0],[-.29,.045],[-.105,.118],[.105,.118],[.29,.045],[.46,0]])
-        for(let i=-4;i<=4;i++)p(pieces,paint,[x,.119,i*.48],[.22,.011,.25])
+        profile(x,0,ridgeRubber,4.63,[[-.46,0],[-.29,.045],[-.105,.118],[.105,.118],[.29,.045],[.46,0]])
+        for(let i=-4;i<=4;i++){
+          p(pieces,paint,[x,.119,i*.48],[.22,.011,.25])
+          p(pieces,amber,[x-.196,.082,i*.48],[.191,.009,.25],box,[0,0,.376])
+          p(pieces,warnDark,[x,.121,i*.48+.19],[.073,.012,.073])
+        }
       }else if(ev.kind==='pothole'){
         p(pieces,blackPaint,[x,.009,0],[1.92,.93,1],flat,[-PI/2,0,-.14])
         p(pieces,mortar,[x+.25,.015,-.08],[1.11,.49,1],flat,[-PI/2,0,-.21])
@@ -467,36 +588,39 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
         for(let i=-4;i<=4;i++)p(pieces,white,[x-.17,.009,i*.48],[.14,.012,.35])
         for(const z of [-1.88,1.88])p(pieces,paint,[x+.17,.009,z],[.47,.012,.10])
       }else{
-        profile(x,0,garage,4.71,[[-1.1,0],[-.32,.086],[.25,.17],[1.10,0]])
-        for(let i=-4;i<=4;i++)p(pieces,paint,[x+.25,.172,i*.48],[.11,.008,.22])
+        profile(x,0,rampSteel,4.71,[[-1.1,0],[-.32,.086],[.25,.17],[1.10,0]])
+        for(let i=-4;i<=4;i++){
+          p(pieces,paint,[x+.25,.172,i*.48],[.11,.008,.22])
+          p(pieces,amber,[x-.16,.113,i*.48],[.355,.009,.22],box,[0,0,.146])
+          p(pieces,warnDark,[x-.471,.069,i*.48],[1.237,.008,.019],box,[0,0,.114])
+        }
       }
-      p(pieces,frame,[x,.49,-3.02],[.065,.91,.065],cylinder)
-      signboard(route,ev.kind.toUpperCase(),x,.88,-2.98,.56,.34,ev.kind==='brake'?'#fff1d9':'#2d3131',ev.kind==='brake'?'#9c3c30':'#e6b650')
+      p(shadowPieces,frame,[x,.676,-3.094],[.055,1.233,.055],cylinder)
+      p(pieces,metal,[x,.119,-3.094],[.16,.089,.16])
+      signboard(route,ev.kind.toUpperCase(),x,1.275,-3.035,.685,.685,ev.kind==='brake'?'#fff1d9':'#2d3131',ev.kind==='brake'?'#9c3c30':'#e6b650')
     }
     const endX=routeEnd
-    for(let i=-4;i<=4;i++)for(let j=0;j<2;j++)if((i+j)%2===0)
-      p(pieces,white,[endX-.12+j*.21,.012,i*.49],[.21,.012,.49])
-    for(const z of [-2.45,2.45])p(pieces,frame,[endX,1.54,z],[.105,3.08,.105])
-    p(pieces,frame,[endX,3.07,0],[.16,.16,5.08])
-    signboard(route,'DELIVERY',endX,2.74,-1.48,1.79,.50,'#f3efd3','#33494b')
+    for(let i=-10;i<=10;i++)for(let j=0;j<2;j++)
+      p(pieces,(i+j)%2===0?white:warnDark,[endX-.11+j*.22,.012,i*.22],[.22,.012,.22])
+    for(const dx of [-1.06,1.06]){
+      p(shadowPieces,frame,[endX+dx,.93,-3.15],[.094,1.8,.094])
+      p(pieces,paint,[endX+dx,.38,-3.15],[.145,.62,.151])
+    }
+    p(pieces,wall,[endX,1.635,-3.15],[2.54,.724,.109])
+    const arrival=new T.Mesh(new T.PlaneGeometry(2.412,.603),sign('DELIVERY','#f3efd3','#33494b'))
+    arrival.position.set(endX,1.635,-3.09);route.add(arrival)
     instances(route,pieces)
     instances(route,shadowPieces,true)
-    foliageFallback=undefined;foliageCutouts=undefined;foliageContact=undefined
-    if(fallback.length){
-      foliageFallback=new T.Group()
-      foliageFallback.visible=!foliageMat.map
-      instances(foliageFallback,fallback)
-      route.add(foliageFallback)
-    }
+    foliageCutouts=undefined;foliageContact=undefined
     if(options.foliageTextureUrl){
       foliageCutouts=buildPhotographicTrees(trees)
       if(foliageCutouts)route.add(foliageCutouts)
-      if(routeLook==='orchard'&&trees.length){
+      if(trees.length){
         const contacts=new T.InstancedMesh(new T.PlaneGeometry(1,1),foliageContactMat,trees.length*2)
         for(let i=0;i<trees.length;i++){
           const {x,z}=trees[i]!
-          contacts.setMatrixAt(i*2,makeMatrix([x+.045,.167,z],[.63,.35,1],[-PI/2,0,0]))
-          contacts.setMatrixAt(i*2+1,makeMatrix([x+.25,.167,z-.07],[1.61,.55,1],[-PI/2,0,.14]))
+          contacts.setMatrixAt(i*2,makeMatrix([x+.045,.081,z],[.63,.35,1],[-PI/2,0,0]))
+          contacts.setMatrixAt(i*2+1,makeMatrix([x+.25,.081,z-.07],[1.61,.55,1],[-PI/2,0,.14]))
         }
         contacts.computeBoundingSphere();contacts.visible=!!foliageMat.map
         foliageContact=contacts;route.add(contacts)
@@ -504,44 +628,103 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
     }
   }
 
+  // Keep the prop skins out of the buildings' batches. The three existing
+  // finish bands still merge all small parts, regardless of their base colour.
+  const usedMetal=standard(0xffffff,.49,.31,wearMap)
+  const usedMatte=standard(0xffffff,.86,.015,wearMap)
+  const usedGloss=standard(0xffffff,.31,.065,wearMap)
+  for(const m of [usedMetal,usedMatte,usedGloss]){
+    m.vertexColors=true;m.bumpMap=wearMap;m.bumpScale=.0025
+  }
+  function mergeProps(group:T.Group,list:Piece[],limit=2){
+    merge(group,list,true,true,limit)
+    for(const mesh of group.children)if(mesh instanceof T.Mesh){
+      if(mesh.material===metalVertex)mesh.material=usedMetal
+      else if(mesh.material===matteVertex)mesh.material=usedMatte
+      else if(mesh.material===satinVertex)mesh.material=usedGloss
+    }
+  }
+  const axial:V3=[PI/2,0,0]
+  const hex=own(new T.CylinderGeometry(.5,.5,1,6))
+  const steel=standard(0xc1bcae,.47,.36),alloy=standard(0x7d8583,.44,.32)
+  const inset=standard(0x292d2e,.62,.3),wear=standard(0x664430,.62,.26)
+  function turned(profile:readonly [number,number][],steps=18){
+    return own(new T.LatheGeometry(profile.map(([r,h])=>new T.Vector2(r,h)),steps))
+  }
+  const tyre=turned([[.324,-.48],[.432,-.48],[.48,-.38],[.5,-.25],[.5,.25],[.48,.38],[.432,.48],[.324,.48],[.324,-.48]],22)
+  const pressedHub=turned([[0,-.32],[.36,-.32],[.48,-.49],[.5,-.43],[.5,.43],[.48,.49],[.36,.32],[0,.32]],18)
+  const strut=new T.Shape()
+  strut.moveTo(-.047,.199);strut.lineTo(.135,.199);strut.lineTo(.045,-.025)
+  strut.quadraticCurveTo(.009,-.078,-.038,-.038);strut.closePath()
+  const fork=own(new T.ExtrudeGeometry(strut,{curveSegments:4,depth:.016,bevelEnabled:false}))
+  // The handle is a continuous bent tube. Its uprights lean back beyond
+  // column zero, so a vertical jug can fit in the last space without clipping.
+  const hoop=own(new T.TubeGeometry(new T.CatmullRomCurve3([
+    new T.Vector3(0,.436,-.50),new T.Vector3(-.12,1.188,-.50),
+    new T.Vector3(-.136,1.255,-.464),new T.Vector3(-.144,1.288,-.38),
+    new T.Vector3(-.144,1.288,.38),new T.Vector3(-.136,1.255,.464),
+    new T.Vector3(-.12,1.188,.50),new T.Vector3(0,.436,.50),
+  ]),36,.028,10))
+  const woodBoards=Array.from({length:7},(_,index)=>{
+    const board=own(new T.BoxGeometry(1,1,1))
+    const uv=board.getAttribute('uv')
+    for(let k=0;k<uv.count;k++){
+      uv.setXY(k,((index%2?1-uv.getX(k):uv.getX(k))*.91+index*.014),((index*3)%7+uv.getY(k))/7)
+    }
+    return board
+  })
+  let deckContact:T.InstancedMesh
+
   function buildCart(length:number){
     const list:Piece[]=[]
-    p(list,cartBody,[0,.383,0],[length,.11,1.24],round)
-    p(list,deckMat,[0,.445,0],[length-.12,.068,1.105],round)
-    for(const z of [-.617,.617]){
-      p(list,cartRail,[0,.5,z],[length+.035,.077,.058],round)
-      p(list,darkSteel,[0,.30,z],[length-.10,.063,.059])
-      for(let k=0;k<columnCount;k++){
-        const x=(k+.5-columnCount/2)*cell
-        p(list,cartRail,[x,.493,z],[.026,.015,.046])
+    // Dark recessed underbed, seven oak boards, rolled enamel channel.
+    p(list,darkSteel,[0,.41,0],[length-.04,.085,1.21])
+    for(let i=0;i<woodBoards.length;i++){
+      const z=(i-3)*.163
+      p(list,deckMat,[0,.458,z],[length-.09,.061,.155],woodBoards[i])
+      for(const end of [-1,1])p(list,inset,[end*(length/2-.092),.489,z],[.017,.003,.017],hex)
+    }
+    for(const side of [-1,1]){
+      const z=side*.596,x=side*(length/2-.018)
+      p(list,cartBody,[0,.422,z],[length,.133,.063],paperBox)
+      p(list,cartBody,[x,.422,0],[.057,.133,1.16],paperBox)
+      p(list,cartRail,[0,.356,z],[length-.025,.013,.069])
+      p(list,cartRail,[x,.356,0],[.059,.013,1.175])
+      for(const t of [-.447,-.264,.263,.448]){
+        p(list,wear,[t*length,.421,side*.629],[.052,.007,.052],cylinder,axial)
+        p(list,steel,[t*length,.421,side*.638],[.032,.018,.032],hex,axial)
       }
+      for(const t of [-.363,.363])p(list,steel,[side*(length/2+.013),.421,t],[.034,.019,.034],hex,[0,0,PI/2])
     }
-    for(const x of [-length*.5,length*.5]){
-      p(list,cartRail,[x,.473,0],[.075,.077,1.25],round)
-      p(list,amber,[x*.98,.381,.627],[.16,.076,.027])
+    const rear=-length/2+.028
+    p(list,cartBody,[rear,0,0],[1,1,1],hoop)
+    for(const z of [-.5,.5]){
+      p(list,cartBody,[rear-.013,.509,z],[.076,.126,.076],cylinder,[0,0,.188])
+      p(list,inset,[rear-.025,.57,z],[.077,.014,.077],cylinder,[0,0,.188])
     }
-    const rear=-length/2+.08
-    for(const z of [-.423,.423]) {
-      p(list,cartRail,[rear,.752,z],[.060,.49,.060],cylinder,[0,0,-.15])
-      p(list,cartBody,[rear-.044,.936,z],[.084,.12,.084],round)
-    }
-    p(list,cartRail,[rear-.07,1.01,0],[.063,.063,.954],round)
-    p(list,rubber,[rear-.075,1.012,0],[.087,.095,.66],round)
-    for(const z of [-.518,.518])p(list,rim,[0,.255,z],[length*.81,.046,.048])
-    merge(cart,list,true)
     wheels=[]
-    for(const x of [-length*.35,length*.35])for(const z of [-.585,.585]){
+    for(const x of [-length*.35,length*.35])for(const z of [-.548,.548]){
       const wheel=new T.Group(),layers:Piece[]=[]
       wheel.position.set(x,.166,z)
-      p(layers,rubber,[0,0,0],[.332,.126,.332],tire,[PI/2,0,0])
-      p(layers,metal,[0,0,0],[.231,.136,.231],cylinder,[PI/2,0,0])
-      p(layers,zinc,[0,0,0],[.105,.157,.105],cylinder,[PI/2,0,0])
-      for(let k=0;k<6;k++){
-        const a=k/6*PI*2;const sx=Math.cos(a),sy=Math.sin(a)
-        for(const side of [-1,1])p(layers,darkSteel,[sx*.087,sy*.087,side*.072],[.018,.022,.012],box)
+      // Fixed forks; the tyre and dished metal centre rotate round the pin.
+      p(list,alloy,[x+.042,.347,z],[.226,.029,.204],box)
+      for(const side of [-1,1]){
+        p(list,alloy,[x,.166,z+side*.082-.008],[1,1,1],fork)
+        p(list,steel,[x,.166,z+side*.098],[.059,.021,.059],hex,axial)
       }
-      merge(wheel,layers,true,true,1);wheels.push(wheel);cart.add(wheel)
+      p(layers,rubber,[0,0,0],[.332,.134,.332],tyre,axial)
+      p(layers,inset,[0,0,0],[.225,.136,.225],pressedHub,axial)
+      p(layers,alloy,[0,0,0],[.105,.145,.105],cylinder,axial)
+      for(let i=0;i<5;i++){
+        const a=i*PI*2/5
+        p(layers,inset,[Math.cos(a)*.087,Math.sin(a)*.087,Math.sign(z)*.064],[.027,.009,.027],hex,axial)
+      }
+      mergeProps(wheel,layers,1);wheels.push(wheel);cart.add(wheel)
     }
+    mergeProps(cart,list)
+    deckContact=new T.InstancedMesh(new T.PlaneGeometry(1,1),fakeShadowMat,48)
+    deckContact.count=0;deckContact.frustumCulled=false;cart.add(deckContact)
+
     cargoRoot=new T.Group()
     cart.add(cargoRoot)
     ghost=new T.InstancedMesh(box.clone(),ghostMaterial,48)
@@ -551,6 +734,66 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
     const w=Math.max(1,...spec.cells.map(q=>q.x+1)),h=Math.max(1,...spec.cells.map(q=>q.y+1))
     return {w,h}
   }
+  // Author the profiles once; route changes re-use them. Rotate round bases
+  // *before* sizing: for a clock's face it is Z, not Y, that sets thickness.
+  const disc=own(new T.CylinderGeometry(.5,.5,1,24).rotateX(PI/2))
+  const coil=own(new T.TorusGeometry(.386,.108,7,24).rotateX(PI/2))
+  const binding=own(new T.TorusGeometry(.456,.032,6,20).rotateY(PI/2))
+  const handle=own(new T.TorusGeometry(.413,.061,6,18))
+  const apple=turned([[0,-.41],[.26,-.48],[.44,-.25],[.5,.16],[.39,.45],[.23,.50],[0,.35]],10)
+  const earthenFoot=turned([[0,-.5],[.39,-.5],[.4,-.42],[.395,-.33],[.48,.12],[.5,.5]],24)
+  const earthenBowl=turned([[.465,-.5],[.495,-.22],[.5,.13],[.455,.42],[.464,.5]],24)
+  const earthenLid=turned([[.48,-.5],[.5,-.31],[.435,-.1],[.26,.28],[0,.41]],24)
+  const knob=turned([[.28,-.5],[.29,-.12],[.50,.23],[.46,.44],[0,.5]],16)
+  const planterBox=own(new T.CylinderGeometry(.705,.584,1,4).rotateY(PI/4))
+  const leaflet=own(new T.SphereGeometry(.5,6,4))
+  const chimney=turned([[0,-.5],[.29,-.49],[.47,-.354],[.5,-.125],[.364,.28],[.34,.5],[0,.5]],14)
+  const lanternCap=turned([[.49,-.5],[.5,-.32],[.41,-.22],[.27,.39],[.32,.39],[.31,.5],[0,.5]],16)
+  const arch=new T.Shape()
+  arch.moveTo(-.49,-.43);arch.bezierCurveTo(-.36,-.4,-.42,.06,-.37,.22)
+  arch.bezierCurveTo(-.28,.61,.28,.61,.37,.22)
+  arch.bezierCurveTo(.42,.06,.36,-.4,.49,-.43);arch.closePath()
+  const clockCase=own(new T.ExtrudeGeometry(arch,{curveSegments:7,depth:1,bevelEnabled:false}).translate(0,0,-.5))
+  const jamJar=turned([[0,-.5],[.44,-.5],[.49,-.45],[.50,.21],[.47,.345],[.394,.40],[.394,.50]],12)
+  const linenSack=turned([[0,-.5],[.17,-.405],[.44,-.29],[.498,.22],[.457,.437],[.339,.49],[0,.5]],18)
+  const folds=linenSack.getAttribute('position')
+  for(let i=0;i<folds.count;i++){
+    const scale=1+.065*Math.sin(8*Math.atan2(folds.getX(i),folds.getZ(i))+folds.getY(i)*2)
+    folds.setXYZ(i,folds.getX(i)*scale,folds.getY(i),folds.getZ(i)*scale)
+  }
+  linenSack.computeVertexNormals();linenSack.rotateZ(-PI/2)
+  const eggCup=turned([[0,-.5],[.27,-.5],[.49,.32],[.5,.5],[0,.5]],10)
+  const eggShape=turned([[0,-.5],[.31,-.435],[.48,-.23],[.5,-.04],[.41,.24],[.25,.426],[0,.5]],10)
+  const jug=turned([[0,-.50],[.41,-.50],[.49,-.44],[.49,.29],[.46,.42],[.367,.50],[0,.50]],12)
+  const shoulder=turned([[.49,-.5],[.454,-.22],[.297,.189],[.177,.427],[.159,.5],[0,.5]],14)
+  const slope=shoulder.getAttribute('position')
+  for(let i=0;i<slope.count;i++)slope.setX(i,slope.getX(i)-.15*(slope.getY(i)+.5))
+  shoulder.computeVertexNormals()
+  const grip=own(new T.TubeGeometry(new T.CatmullRomCurve3([
+    new T.Vector3(.06,.304,0),new T.Vector3(.34,.244,0),
+    new T.Vector3(.389,.018,0),new T.Vector3(.236,-.05,0)
+  ]),10,.054,7))
+  const berry=standard(0xa32c23,.4),butter=standard(0xdfab75,.65),cream=standard(0xf4deae,.79)
+  const umber=standard(0x452917,.75),charcoal=standard(0x3b3f40,.58,.30)
+  const crockBase=standard(0xb59068,.84),clay=standard(0x9b4c2a,.34)
+  const petal=standard(0xfff8e1,.89),sage=standard(0x809242,.92)
+  // The twisted fibres follow the UVs around each coil, including the knots.
+  const braid=painted(128,(ctx,n)=>{
+    const image=ctx.createImageData(n,n),next=rand(759)
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+      const i=4*(x+y*n),phase=(x*21-y*3)*2*PI/n
+      const a=202+39*Math.cos(phase)+9*Math.cos(phase*2+.76)+16*(next()-.5)
+      image.data[i]=image.data[i+1]=image.data[i+2]=a;image.data[i+3]=255
+    }
+    ctx.putImageData(image,0,0)
+  })
+  const twine=standard(0x90a77c,.92,0,braid)
+  twine.bumpMap=braid;twine.bumpScale=.003
+  const cord=standard(0x556651,.92)
+  const caseWood=standard(0x542d1e,.55),honey=standard(0x9c6242,.54)
+  const azure=standard(0x315c86,.42),saffron=standard(0xffcb76,.24)
+  saffron.color.multiplyScalar(1.8)
+
   function createCargo(spec:DepotCargoSpec){
     const {w,h}=shape(spec), group=new T.Group(),list:Piece[]=[]
     const W=w*cell*.94,H=h*cell*.94,D=clamp(.60+w*.02,.61,.79)
@@ -558,107 +801,158 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
     const add=(m:T.Material,pos:V3,s:V3,g:T.BufferGeometry=round,r:V3=ZERO)=>
       p(list,m,[pos[0]*W,pos[1]*H,pos[2]*D],[s[0]*W,s[1]*H,s[2]*D],g,r)
     if(/apple/.test(key)){
-      add(paleWood,[0,-.38,0],[1,.24,.91],paperBox)
-      for(const z of [-.44,.44]){
-        for(const y of [-.28,-.074,.135])add(redWood,[0,y,z],[1,.156,.078],paperBox)
-        for(const x of [-.453,.453])add(paleWood,[x,-.10,z],[.07,.67,.105],paperBox)
+      add(umber,[0,-.39,0],[.98,.19,.96],box)
+      for(const z of [-.46,.46]){
+        for(const y of [-.30,-.03]){
+          add(redWood,[0,y,z],[.99,.208,.073],box)
+          add(paleWood,[0,y+.094,z],[.988,.024,.077],box)
+          for(const x of [-.4,.4])add(inset,[x,y,z*1.084],[.027,.05,.01],box)
+        }
+        for(const x of [-.446,.446])add(paleWood,[x,-.17,z*.89],[.064,.65,.071],box)
       }
-      for(const x of [-.475,.475])add(redWood,[x,-.095,0],[.053,.63,.91],paperBox)
-      for(let i=0;i<4;i++)for(const z of [-.18,.17]){
-        const x=(i-1.5)*.206,y=.23+((i*7+(z>0?1:0))%3)*.038
-        add(i%3===0?plumSkin:i%3===1?redSkin:yellowSkin,[x,y,z],[.206,.57,.29],leaves,[0,i*.21,i*.12-.17])
-        if(i%2===0)add(darkMud,[x,y+.27,z],[.023,.085,.021],box,[0,0,.21])
+      for(const x of [-.471,.471])for(const y of [-.313,-.028])add(redWood,[x,y,0],[.056,.211,.87],box)
+      for(let i=0;i<4;i++)for(let j=0;j<3;j++){
+        const x=(i-1.5)*.214+.016*Math.sin(j*3+i),z=(j-1)*.257
+        const y=.119+((i*7+j)%3)*.03,t=i*3+j
+        add(t===8?yellowSkin:t%3===1?plumSkin:t%2===0?berry:redSkin,[x,y,z],[.218,.628,.252],apple,[0,i*.26,.16*Math.sin(t)])
+        if(t%3!==1)add(darkMud,[x,y+.278,z],[.011,.106,.012],box,[0,0,.29])
+        if(t%4===2)add(foliage,[x+.043,y+.291,z],[.099,.057,.053],leaflet,[0,.17,.23])
       }
     }else if(/tool/.test(key)){
-      add(tool,[0,-.115,0],[1,.77,.90],paperBox)
-      add(toolDark,[0,.233,0],[1,.114,.92],paperBox)
-      for(const x of [-.32,.32]){
-        add(rim,[x,.150,.472],[.116,.22,.055],paperBox)
-        add(darkSteel,[x,.149,.502],[.056,.084,.017],box)
+      add(tool,[0,-.16,0],[.99,.656,.864],round)
+      add(toolDark,[0,.244,0],[.998,.231,.876],round)
+      add(inset,[0,.115,0],[.998,.042,.877],box)
+      add(steel,[0,.141,0],[.999,.017,.879],box)
+      for(const side of [-1,1]){
+        const x=side*.309
+        add(charcoal,[x,.061,.448],[.119,.278,.035],box)
+        add(steel,[x,.059,.476],[.085,.224,.037],paperBox)
+        add(inset,[x,.083,.497],[.056,.082,.009],box)
+        add(zinc,[x,.019,.507],[.067,.041,.016],box)
+        add(alloy,[side*.461,-.451,0],[.064,.093,.879],paperBox)
+        add(alloy,[side*.163,.373,0],[.074,.058,.184],box)
+        add(charcoal,[side*.153,.413,0],[.048,.115,.067],box,[0,0,side*.38])
+        add(toolDark,[0,-.29,side*.433],[.81,.034,.012],box)
+        add(alloy,[0,.354,side*.29],[.82,.027,.034],box)
       }
-      add(toolDark,[0,.417,0],[.48,.106,.156],round)
-      for(const x of [-.194,.194])add(toolDark,[x,.344,0],[.078,.18,.12],round)
-      for(const x of [-.446,.446])add(darkSteel,[x,-.403,.463],[.062,.115,.047],box)
+      add(rubber,[0,.468,0],[.317,.084,.096],round)
+      for(const y of [-.302,-.230])add(inset,[-.498,y,0],[.008,.023,.53],box)
     }else if(/crock|stoneware/.test(key)){
-      add(pot,[0,-.176,0],[.84,.63,.81],sphere)
-      add(pot,[0,-.014,0],[.76,.57,.74],cylinder)
-      add(glaze,[0,.233,0],[.82,.085,.80],cylinder)
-      add(glaze,[0,.312,0],[.80,.205,.79],sphere)
-      add(pot,[0,.446,0],[.228,.106,.25],cylinder)
-      for(const x of [-.387,.387])add(glaze,[x,.077,0],[.21,.35,.205],torus,[0,x>0?.48:-.48,0])
-      for(const y of [-.32,-.25])add(glaze,[0,y,0],[.82,.031,.80],cylinder)
+      add(crockBase,[0,-.337,0],[.802,.309,.652],earthenFoot)
+      add(clay,[0,.014,0],[.86,.403,.695],earthenBowl)
+      add(glaze,[0,.218,0],[.815,.076,.656],cylinder)
+      add(umber,[0,.245,0],[.79,.031,.648],cylinder)
+      add(pot,[0,.328,0],[.818,.149,.66],earthenLid)
+      add(clay,[0,.434,0],[.222,.128,.182],knob)
+      for(const x of [-.398,.398])add(clay,[x,.141,0],[.217,.252,.32],torus,[0,x>0?.53:-.53,0])
     }else if(/flower/.test(key)){
-      add(pot,[0,-.268,0],[1,.464,.90],paperBox)
-      add(glaze,[0,-.055,0],[1,.088,.97],paperBox)
-      add(darkMud,[0,-.022,0],[.93,.045,.82],paperBox)
-      const stalks=[[-.34,.19,-.26],[-.139,.295,.02],[-.374,.31,.17],[-.202,.209,-.16],[.065,-.01,-.20],[.29,-.011,.08]]
-      for(let i=0;i<stalks.length;i++){
-        const [x,y,z]=stalks[i]!
-        if(y>0)add(foliage,[x,y*.53,z],[.027,y,.021],cylinder,[0,0,i%2?.18:-.30])
-        add(foliageSun,[x,y*.6+.012,z],[.16,.125,.23],leaves,[0,0,i*.46])
-        const petal=i%3===0?flower:i%3===1?flowerCream:flowerRed
-        add(petal,[x,y+.076,z],[.226,.137,.215],leaves)
-        add(yellowSkin,[x,y+.093,z+.074],[.073,.055,.066],sphere)
+      add(paleWood,[0,-.287,0],[.987,.411,.79],planterBox)
+      add(walnut,[0,-.074,0],[.989,.077,.83],box)
+      add(darkMud,[0,-.043,0],[.927,.038,.76],box)
+      for(let k=-2;k<=2;k++)add(walnut,[k*.169,-.274,.364],[.018,.371,.035],box,[.16,0,0])
+      const next=rand(417)
+      for(let i=0;i<29;i++){
+        const x=next()*.79-.397,z=next()*.53-.261,y=x<-.068?.09+next()*.16:-.043+next()*.042
+        if(y>0)add(foliage,[x,y*.53,z],[.025,y+.041,.024],box)
+        add(i%3===1?foliage:i%3===2?sage:foliageSun,[x,y,z],[.256,.168,.151],leaflet,[next()*.8,next()*2,next()-.52])
+      }
+      for(const [x,y,z] of [[-.364,.29,-.215],[-.167,.352,.041],[-.304,.245,.203],[-.113,.187,.22],[.179,.005,.054],[.309,.027,-.18]]){
+        if(y>0)add(foliage,[x,y/2,z],[.021,y,.02],box)
+        for(let i=0;i<6;i++){
+          const angle=i*PI/3
+          add(y>.32?flower:x>.28?flowerRed:petal,[x+.052*Math.cos(angle),y+.044*Math.sin(angle),z-.021*Math.sin(angle)],[.09,.057,.068],leaflet,[0,0,angle])
+        }
+        add(yellowSkin,[x,y+.011,z+.022],[.069,.057,.049],leaflet)
       }
     }else if(/lantern/.test(key)){
-      add(iron,[0,-.354,0],[1,.285,.87],paperBox)
-      add(brass,[0,-.294,0],[.89,.076,.87],paperBox)
-      add(lanternGlass,[0,-.019,0],[.39,.453,.49],cylinder)
-      for(const sx of [-1,1])for(const sz of [-1,1])
-        add(iron,[sx*.197,-.048,sz*.218],[.036,.485,.036],box)
-      add(brass,[0,.202,0],[.50,.075,.63],cylinder)
-      add(iron,[0,.330,0],[.28,.333,.37],torus)
+      // Recessed lantern in a timber shipping stand. Its two shoulders
+      // support loads in cells either side of the wire handle.
+      add(walnut,[0,-.439,0],[.99,.118,.66],box)
+      for(const side of [-1,1]){
+        const x=side*.347
+        add(paleWood,[x,-.229,0],[.288,.407,.613],paperBox)
+        add(walnut,[x,-.227,.318],[.29,.048,.026],box)
+        add(brass,[x,-.038,0],[.306,.049,.645],box)
+        add(alloy,[x,-.416,.338],[.043,.071,.009],disc)
+      }
+      add(brass,[0,-.351,0],[.356,.085,.442],cylinder)
+      add(brass,[0,-.277,0],[.327,.156,.416],knob)
+      add(saffron,[0,-.044,0],[.302,.41,.346],chimney)
+      for(const side of [-1,1]){
+        add(iron,[side*.162,-.062,0],[.024,.364,.027],cylinder,[0,0,side*.118])
+        add(iron,[side*.042,-.036,.149],[.014,.413,.013],box,[0,0,side*.647])
+      }
+      add(brass,[0,.182,0],[.324,.185,.389],lanternCap)
+      add(iron,[0,.308,0],[.296,.39,.267],handle)
     }else if(/rope/.test(key)){
-      add(canvasEarth,[0,-.366,0],[.96,.24,.87],round)
-      for(let i=0;i<5;i++)add(hemp,[0,-.25+i*.141,0],[.97-i*.032,.12,.86-i*.022],torus,[PI/2,0,.24*i])
-      add(hemp,[.14,.347,.216],[.46,.21,.31],torus,[.8,-.1,.34])
+      for(let i=0;i<6;i++)add(twine,[-.004*i,-.403+i*.156,0],[.995-i*.019,.735,.763-i*.009],coil,[.016,.051*i,.012*i])
+      for(const x of [-.081,0,.081])add(twine,[x,-.006,0],[1.21,1,.801],binding,[0,0,.076])
+      add(cord,[.229,.413,.084],[.48,.59,.33],coil,[-.151,.17,.13])
     }else if(/chest/.test(key)){
-      add(iron,[0,-.278,0],[1,.441,.88],paperBox)
-      add(toolDark,[-.324,.091,0],[.338,.699,.861],paperBox)
-      add(iron,[-.324,.408,0],[.352,.144,.888],paperBox)
-      for(const x of [-.33,.30])add(brass,[x,-.237,.465],[.083,.22,.067],paperBox)
+      // Its long upper cabinet overhangs one foot, not the reverse. This
+      // matters when the player tucks a crate underneath either empty cell.
+      add(iron,[0,.245,0],[.997,.483,.795],round)
+      add(charcoal,[-.332,-.215,0],[.326,.549,.769],paperBox)
+      add(inset,[0,.238,.408],[.864,.369,.024],paperBox)
+      add(toolDark,[0,.238,.426],[.807,.303,.021],box)
+      for(const x of [-.39,.39])add(alloy,[x,.227,.448],[.047,.229,.041],box)
+      for(const y of [-.454,.012,.468])add(alloy,[y<0?-.33:0,y,0],[y<0?.33:.984,.049,.803],box)
+      add(brass,[-.21,.24,.451],[.134,.196,.056],disc)
+      add(inset,[-.21,.24,.481],[.077,.111,.021],disc)
+      add(steel,[.039,.212,.461],[.223,.052,.043],box)
+      add(iron,[-.33,-.179,.4],[.217,.21,.031],box)
+      add(brass,[-.33,-.159,.428],[.119,.036,.035],box)
     }else if(/clock/.test(key)){
-      add(walnut,[0,-.36,0],[.997,.267,.85],paperBox)
-      add(walnut,[0,.038,0],[.85,.88,.72],round)
-      add(brass,[0,.093,.385],[.65,.57,.038],cylinder,[PI/2,0,0])
-      add(crateLabel,[0,.093,.416],[.548,.521,.028],cylinder,[PI/2,0,0])
+      add(caseWood,[0,-.339,0],[.984,.196,.582],paperBox)
+      add(honey,[0,-.258,0],[.962,.051,.576],box)
+      add(caseWood,[0,.074,0],[.993,.81,.524],clockCase)
+      for(const x of [-.373,.373])add(brass,[x,-.449,0],[.1,.087,.43],box)
+      add(brass,[0,.077,.273],[.686,.686,.066],disc)
+      add(walnut,[0,.077,.307],[.626,.626,.02],disc)
+      add(crateLabel,[0,.077,.327],[.581,.581,.026],disc)
       for(let i=0;i<12;i++){
         const a=i/12*PI*2
-        add(walnut,[Math.cos(a)*.216,.093+Math.sin(a)*.21,.444],[.021,.034,.017],box,[0,0,a-PI/2])
+        add(umber,[Math.cos(a)*.242,.077+Math.sin(a)*.242,.344],[i%3?.022:.034,i%3?.049:.068,.012],box,[0,0,a-PI/2])
       }
-      add(iron,[.043,.143,.46],[.022,.162,.02],box,[0,0,-.77])
-      add(iron,[-.037,.071,.461],[.022,.117,.021],box,[0,0,1.07])
+      add(inset,[.084,.152,.359],[.032,.224,.02],box,[0,0,-.843])
+      add(inset,[-.068,.121,.361],[.039,.168,.022],box,[0,0,.99])
+      add(brass,[0,.077,.379],[.062,.062,.024],disc)
     }else if(/jars|jam/.test(key)){
-      add(paleWood,[0,-.371,0],[1,.242,.86],paperBox)
-      for(const x of [-.30,0,.30]){
-        add(jam,[x,-.012,0],[.252,.70,.50],cylinder)
-        add(white,[x,.105,.261],[.168,.32,.023],paperBox)
-        add(brass,[x,.379,0],[.267,.138,.53],cylinder)
+      add(paleWood,[0,-.43,0],[.983,.132,.682],box)
+      for(const x of [-.305,0,.305]){
+        add(x===0?plumSkin:jam,[x,-.045,0],[.277,.7,.325],jamJar)
+        add(crateLabel,[x,-.064,.163],[.169,.243,.013],box)
+        add(berry,[x,-.057,.174],[.089,.088,.013],box)
+        add(brass,[x,.353,0],[.252,.157,.301],cylinder)
+        add(zinc,[x,.304,0],[.267,.032,.309],cylinder)
       }
+      add(hemp,[0,-.262,.173],[.834,.046,.021],box)
     }else if(/linen/.test(key)){
-      add(cloth,[0,-.085,0],[1,.829,.80],round)
-      add(foliageSun,[0,.199,0],[.913,.073,.825],round)
-      for(const x of [-.20,.20])add(white,[x,.277,0],[.238,.401,.11],torus)
+      add(cream,[.029,-.01,0],[.913,.917,.575],linenSack)
+      add(hemp,[-.374,-.009,0],[.278,.318,.237],knob,[0,0,PI/2])
+      add(umber,[-.327,0,0],[.17,.493,.313],binding)
+      add(walnut,[-.362,-.061,.206],[.19,.417,.152],handle,[0,.17,-.327])
     }else if(/egg/.test(key)){
-      add(carton,[0,-.213,0],[1,.57,1],paperBox)
-      add(pulp,[0,.088,0],[.97,.09,.98],box)
-      for(let i=0;i<3;i++)for(const z of [-.20,.20]){
-        const x=(i-1)*.29
-        add(carton,[x,.143,z],[.263,.16,.38],sphere)
-        add(egg,[x,.30,z],[.225,.342,.31],sphere,[0,0,(i-1)*.15])
+      add(carton,[0,-.039,-.274],[.986,.868,.076],round,[-.26,0,0])
+      add(pulp,[0,.049,-.261],[.876,.549,.063],round,[-.26,0,0])
+      for(let i=0;i<3;i++)for(const z of [-.074,.183]){
+        const x=(i-1)*.31
+        add(carton,[x,-.266,z],[.308,.458,.241],eggCup)
+        add(i===1||z<0?butter:egg,[x,.052,z],[.262,.736,.204],eggShape,[0,0,(i-1)*.093])
       }
-      add(white,[.148,-.18,.502],[.52,.27,.025],box)
-      add(plum,[.148,-.20,.518],[.40,.037,.013],box)
+      add(pulp,[0,-.098,.042],[.998,.087,.538],box)
+      add(carton,[0,-.052,.046],[.998,.067,.548],box)
     }else if(/water|jug|milk|bottle/.test(key)){
       const isMilk=key.includes('milk'),body=isMilk?milk:blue,edge=isMilk?milkEdge:blueRing
-      add(body,[0,-.10,0],[.74,.74,.74],cylinder)
-      add(body,[0,.245,0],[.71,.26,.73],sphere)
-      for(const y of [-.38,-.18,.07,.21])add(edge,[0,y,0],[.751,.031,.752],cylinder)
-      add(edge,[0,.345,0],[.30,.17,.31],cylinder)
-      add(isMilk?blue:crateLabel,[0,.453,0],[.32,.092,.35],cylinder)
-      add(edge,[.34,.16,0],[.38,.49,.19],torus)
-      add(isMilk?blue:crateLabel,[0,.02,.369],[.43,.18,.045],box)
-      add(crateLabel,[0,.04,.394],[.26,.041,.012],box)
+      add(body,[0,-.216,0],[.922,.567,.418],jug)
+      add(edge,[0,.157,0],[.928,.336,.416],shoulder)
+      add(edge,[0,0,0],[1,1,.548],grip)
+      add(edge,[-.141,.353,0],[.349,.113,.177],cylinder)
+      add(isMilk?azure:crateLabel,[-.141,.434,0],[.421,.098,.194],cylinder)
+      add(edge,[0,-.433,0],[.906,.033,.403],cylinder)
+      add(isMilk?azure:crateLabel,[0,-.156,.196],[.534,.186,.031],box)
+      add(crateLabel,[0,-.137,.216],[.326,.039,.013],box)
+
     }else if(/case|bag|luggage/.test(key)){
       add(pack,[0,-.06,0],[.99,.86,.84])
       add(packRib,[0,-.059,.419],[.91,.76,.09])
@@ -693,7 +987,7 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
         add(carton,[0,-.393,.46],[.903,.023,.018],box)
       }
     }
-    merge(group,list,true)
+    mergeProps(group,list)
     const indicator=new T.Mesh(new T.BoxGeometry(W*.70,.018,D*.022),damage)
     indicator.position.set(0,0,D*.508);indicator.rotation.z=.31;indicator.visible=false
     group.add(indicator);cargoRoot.add(group)
@@ -716,6 +1010,12 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
     routeEnd=Math.max(13,finite(s.duration,8)*4)
     structure(s.road,eventDistance)
     buildCart(columnCount*cell+.11)
+    for(let i=0;i<wheels.length;i++){
+      const {x,z}=wheels[i].position
+      wheelContacts.setMatrixAt(i,makeMatrix([x,.015,z],[.51,.34,1],[-PI/2,0,0]))
+    }
+    wheelContacts.instanceMatrix.needsUpdate=true;wheelContacts.computeBoundingSphere()
+    panorama.compose(camera,routeLook)
     for(const spec of s.cargo)createCargo(spec)
     shadow.scale.set(columnCount*cell+.37,1.55,1)
     primed=false
@@ -726,7 +1026,7 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
     const w=Math.max(1,canvas.clientWidth),h=Math.max(1,canvas.clientHeight)
     const pr=Math.min(window.devicePixelRatio||1,quality==='low'||w<550?1:1.45)
     renderer.shadowMap.enabled=quality==='balanced'&&w>=550
-    hemi.intensity=renderer.shadowMap.enabled?1.03:1.27
+    hemi.intensity=renderer.shadowMap.enabled?1.37:1.57
     if(w===cssWidth&&h===cssHeight&&pixelRatio===pr)return false
     cssWidth=w;cssHeight=h;pixelRatio=pr;renderer.setDrawingBufferSize(w,h,pr)
     camera.aspect=w/h
@@ -736,15 +1036,21 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
   }
   function compose(){
     const portrait=camera.aspect<.79
+    // Bring small cargo closer while packing without shrinking the road warning
+    // distance. Ultrawide phones and narrow split-screen retain both handles.
+    camera.zoom=mode==='ride' ? (portrait?Math.min(1,camera.aspect/.435):1)
+      : portrait ? Math.min(1.15,camera.aspect/.418)
+      : cssHeight<420 ? 1 : clamp(camera.aspect/1.34,1,1.24)
     camera.clearViewOffset()
-    camera.position.set(portrait?-1.65:-2.9,portrait?4.40:3.56,portrait?7.25:6.38)
+    camera.position.set(portrait?-2.48:-2.9,portrait?3.65:2.82,portrait?7.25:6.38)
     camera.lookAt(CAM_TARGET.set(portrait?.82:1.16,portrait?.84:.62,0))
     camera.updateMatrixWorld()
     const center=COMPOSE_POINT.set(0,.98,0).project(camera)
-    const x=mode==='load'?(portrait?0:cssHeight<420?.48:.34):-.12
-    const y=mode==='load'?(portrait?cssWidth<355?.64:.45:-.12):-.20
+    const x=mode==='load'?(portrait?0:cssHeight<420?.48:.37):-.12
+    const y=mode==='load'?(portrait?cssWidth<355?.58:.415:-.12):-.20
     camera.setViewOffset(cssWidth,cssHeight,(center.x-x)*cssWidth*.5,(y-center.y)*cssHeight*.5,cssWidth,cssHeight)
     camera.updateProjectionMatrix()
+    panorama.compose(camera,routeLook)
   }
   function setMode(next:'load'|'ride'){
     if(mode===next)return
@@ -788,10 +1094,13 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
     const x=finite(frame.cart.distance),shift=clamp(finite(frame.cart.shove)*.035,-.12,.12)
     cart.position.set(x+shift,clamp(finite(frame.cart.y),-.08,1.7),0)
     cart.rotation.z=clamp(finite(frame.cart.tilt),-.49,.49)
-    shadow.position.x=x
+    shadow.position.x=x+shift
+    wheelContacts.position.x=x+shift
+    wheelContactMat.opacity=clamp(1-cart.position.y*3.9,0,1)
     shadow.material.opacity=clamp(.64-cart.position.y*.37,.22,.68)
     for(const wheel of wheels)wheel.rotation.z=-x/.166
     for(const node of cargoNodes.values())node.group.visible=false
+    deckContact.count=0
     for(const pose of frame.cargo){
       const v=cargoNodes.get(pose.id);if(!v)continue
       const odd=pose.turn%2===1,w=odd?v.h:v.w,h=odd?v.w:v.h
@@ -800,10 +1109,16 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
         DECK+(finite(pose.y)+h/2)*cell,pose.fallen?.032:0)
       v.group.rotation.z=-pose.turn*PI*.5+clamp(finite(pose.tilt),-1.6,1.6)
       v.broken.visible=!!pose.broken
+      if(!pose.fallen&&pose.y<.13&&deckContact.count<48){
+        const x=v.group.position.x
+        const width=Math.min((w+.53)*cell,columnCount*cell-2*Math.abs(x))
+        if(width>0)deckContact.setMatrixAt(deckContact.count++,makeMatrix([x,.493,0],[width,.99,1],[-PI/2,0,0]))
+      }
     }
+    if(deckContact.count)deckContact.instanceMatrix.needsUpdate=true
     const portrait=camera.aspect<.79, targetX=x+(portrait?.82:1.16)
-    const cameraX=x-(portrait?1.65:2.9)
-    const cameraY=portrait?4.40:3.56
+    const cameraX=x-(portrait?2.48:2.9)
+    const cameraY=portrait?3.65:2.82
     const cameraZ=portrait?7.25:6.38
     const targetY=portrait?.84:.62
     const blend=!primed||Math.abs(camX-cameraX)>6||reduced?1:1-Math.exp(-13*clamp(dt,0,.1))
@@ -813,6 +1128,7 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
     camera.lookAt(CAM_TARGET.set(aimX,aimY,0))
     sun.position.set(x-5.8,6.4,3.3)
     sun.target.position.set(x+1.6,0,0)
+    panorama.travel(x/routeEnd)
     renderer.render(scene,camera)
   }
   function setQuality(next:'low'|'balanced'){quality=next;resize()}
@@ -828,6 +1144,7 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
     for(const g of bases)g.dispose()
     for(const m of mats)m.dispose()
     for(const t of texs)t.dispose()
+    wheelContacts.dispose()
     sun.shadow.dispose()
     renderer.dispose()
   }

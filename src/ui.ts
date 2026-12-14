@@ -11,7 +11,7 @@ export type Choice={id:string;label:string;disabled?:boolean}
 export type LoadView={
   mode?:'load'|'rescue';route?:string;columns:number;rows:number;
   cargo:readonly Piece[];placements:readonly PackedPiece[];
-  selectedId?:string|null;column?:number;preview?:PackedPiece|null;
+  selectedId?:string|null;selectedCells?:readonly Cell[];column?:number;preview?:PackedPiece|null;
   canRide:boolean;canRotate?:boolean;canUndo?:boolean;
   allowedIds?:readonly string[];movedId?:string|null;
   title?:string;help?:string;notice?:string;rideLabel?:string
@@ -20,6 +20,7 @@ export type RideView={route?:string;stats:readonly Stat[];meter?:{label:string;v
 export type ResultView={title:string;route?:string;note?:string;stats:readonly Stat[];detail?:readonly string[];againLabel?:string;primaryAgain?:boolean;canEdit?:boolean;canShare?:boolean;shareLabel?:string}
 export type ShellActions={
   start:(routeId:string)=>void;selectCargo:(id:string)=>void;pointColumn:(x:number)=>void;
+  pickColumn?:(clientX:number,clientY:number)=>number|null;
   place:()=>void;rotate:()=>void;remove?:(id:string)=>void;undo?:()=>void;
   ride:()=>void;rescue?:(id:string)=>void;restart:()=>void;edit?:()=>void;menu:()=>void;watch?:()=>void;
   pause?:()=>void;resume?:()=>void;settings?:(prefs:Preferences)=>void;
@@ -76,6 +77,7 @@ function skinUrl(path:string){
 export function mountLastBumpUi(actions:ShellActions,options:ShellOptions={}){
   const app=el('last-bump'),menu=el('menu-screen'),game=el('game-screen'),loading=el('loading-screen'),result=el('results-screen')
   const canvas=el<HTMLCanvasElement>('arena'),deck=el('deck-grid'),deckCells=el('deck-cells'),deckColumns=el('deck-columns')
+  const deckArt=el('deck-art'),dragItem=el<HTMLImageElement>('drag-item')
   const loadPanel=el('load-panel'),tray=el('cargo-tray'),pause=el<HTMLDialogElement>('pause-dialog')
   const help=el<HTMLDialogElement>('help-dialog'),settings=el<HTMLDialogElement>('settings-dialog')
   const routePicker=el<HTMLDetailsElement>('route-picker'),routeOptions=el('route-options'),hud=el('hud')
@@ -113,6 +115,7 @@ export function mountLastBumpUi(actions:ShellActions,options:ShellOptions={}){
   }
   function showPhase(next:typeof phase){
     if(next===phase)return false
+    cancelDrag()
     closeLayers()
     phase=next
     shareRequest++
@@ -131,6 +134,7 @@ export function mountLastBumpUi(actions:ShellActions,options:ShellOptions={}){
   }
   function togglePause(){
     if(!['load','rescue','ride'].includes(phase)||paused||pause.open)return
+    cancelDrag()
     pausedFrom=activeFocus()
     paused=true
     actions.pause?.()
@@ -216,13 +220,120 @@ export function mountLastBumpUi(actions:ShellActions,options:ShellOptions={}){
   }
   onClick('play',()=>{if(routeId)actions.start(routeId)})
 
+  let footprint=1
   function point(x:number){
-    const state=load
-    if(!state)return
-    const at=clamp(x,0,state.columns-1)
-    if(at===state.column)return
-    actions.pointColumn(at)
+    if(!load?.selectedId)return
+    const at=clamp(x,0,load.columns-footprint)
+    if(at!==load.column)actions.pointColumn(at)
   }
+  // A tap anywhere on a visible ghost confirms it, rather than shifting its left edge.
+  function hitPreview(col:number,clientY:number){
+    const p=load?.preview
+    if(!p||!load)return false
+    const r=deckColumns.getBoundingClientRect()
+    const y=load.rows-1-Math.floor((clientY-r.top)*load.rows/r.height)
+    return p.cells.some(d=>d.x+p.x===col&&d.y+p.y===y)
+  }
+  function anchorAt(col:number){
+    return col-Math.floor((footprint-1)/2)
+  }
+  function placeAtColumn(col:number){
+    if(!Number.isInteger(col)||!load?.selectedId)return
+    point(anchorAt(col))
+    placeHere()
+  }
+  function placeHere(){
+    if(!load?.selectedId)return
+    actions.place()
+    const next=Array.from(cargoNodes.values()).find(b=>!b.disabled&&b.dataset.packed==='false')
+    focus(load?.canRide?button('ride'):load?.selectedId?deck:next??deck)
+  }
+
+  type Gesture={
+    pointer:number;button:HTMLButtonElement;id:string;x:number;y:number;
+    sliding:boolean;active:boolean;offset:number
+  }
+  let gesture:Gesture|undefined
+  let suppressClick=-1
+  function cancelDrag(){
+    const g=gesture
+    if(!g)return
+    gesture=undefined
+    dragItem.hidden=true
+    delete loadPanel.dataset.drag
+    if(g.active)suppressClick=g.pointer
+    if(g.button.hasPointerCapture(g.pointer))g.button.releasePointerCapture(g.pointer)
+  }
+  function startDrag(e:PointerEvent,b:HTMLButtonElement){
+    if(gesture||paused||!load||e.button!==0||!e.isPrimary||b.disabled)return
+    const id=b.dataset.cargo??load.selectedId
+    if(!id)return
+    const col=Number(b.dataset.column)
+    const sliding=Number.isInteger(col)
+    const offset=sliding&&hitPreview(col,e.clientY)?col-(load.column??0):Math.floor((footprint-1)/2)
+    gesture={pointer:e.pointerId,button:b,id,x:e.clientX,y:e.clientY,sliding,active:false,offset}
+    b.setPointerCapture(e.pointerId)
+  }
+  function dragColumn(e:PointerEvent){
+    if(!load)return null
+    const hit=document.elementFromPoint(e.clientX,e.clientY)
+    if(hit&&deck.contains(hit)){
+      const rect=deckColumns.getBoundingClientRect()
+      return clamp(Math.floor((e.clientX-rect.left)*load.columns/rect.width),0,load.columns-1)
+    }
+    return hit===canvas?actions.pickColumn?.(e.clientX,e.clientY)??null:null
+  }
+  function trackDrag(e:PointerEvent){
+    const g=gesture
+    if(!g||!load||e.pointerId!==g.pointer||paused)return false
+    if(!g.active){
+      if(Math.hypot(e.clientX-g.x,e.clientY-g.y)<7)return false
+      g.active=true
+      if(load.selectedId!==g.id)actions.selectCargo(g.id)
+      if(load?.selectedId!==g.id){cancelDrag();return false}
+      if(!g.sliding)g.offset=Math.floor((footprint-1)/2)
+      const src=cargoNodes.get(g.id)?.querySelector('img')?.src
+      if(src)dragItem.src=src
+      dragItem.hidden=!src||g.sliding
+    }
+    const col=dragColumn(e)
+    if(col!==null)point(col-g.offset)
+    const valid=col!==null&&!!load.preview
+    loadPanel.dataset.drag=col===null?'carry':valid?'ready':'blocked'
+    dragItem.style.transform='translate3d('+e.clientX+'px,'+e.clientY+'px,0)'
+    return col!==null
+  }
+  // Captured pointers stay on the starting button; use the actual release location,
+  // and consume the synthetic click generated by a completed drag, never the next tap.
+  window.addEventListener('pointerdown',()=>{suppressClick=-1},true)
+  window.addEventListener('click',e=>{
+    if(suppressClick!==-1&&e.detail!==0&&(!('pointerId'in e)||e.pointerId===suppressClick)){
+      suppressClick=-1
+      e.preventDefault();e.stopImmediatePropagation()
+    }
+  },true)
+  window.addEventListener('pointermove',trackDrag)
+  window.addEventListener('pointerup',e=>{
+    if(!gesture||e.pointerId!==gesture.pointer)return
+    const overTarget=trackDrag(e)
+    const g=gesture
+    const drop=g?.active&&overTarget
+    cancelDrag()
+    if(drop){placeHere();return}
+    // Some touch browsers skip the compatibility click on a tap that follows a
+    // fast drag. Resolve that tap on pointerup, not on a possibly missing click.
+    if(!g||g.active||e.pointerType!=='touch')return
+    suppressClick=e.pointerId
+    if(!g.sliding){g.button.click();return}
+    const col=Number(g.button.dataset.column)
+    if(hitPreview(col,e.clientY))placeHere()
+    else placeAtColumn(col)
+  })
+  for(const evt of ['pointercancel','lostpointercapture'] as const)window.addEventListener(evt,e=>{
+    if(gesture?.pointer===e.pointerId)cancelDrag()
+  })
+  window.addEventListener('blur',cancelDrag)
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelDrag()})
   function board(view:LoadView){
     const key=view.columns+'x'+view.rows
     if(lastBoard===key)return
@@ -239,35 +350,73 @@ export function mountLastBumpUi(actions:ShellActions,options:ShellOptions={}){
     for(let x=0;x<view.columns;x++){
       const target=make('button','column-target')
       target.type='button';target.tabIndex=-1;target.dataset.column=String(x);target.setAttribute('aria-label','Place at deck column '+(x+1))
-      target.addEventListener('pointerenter',e=>{if(e.pointerType==='mouse')point(x)})
-      target.addEventListener('click',()=>{
+      target.addEventListener('pointerdown',e=>startDrag(e,target))
+      target.addEventListener('pointerenter',e=>{
+        if(e.pointerType==='mouse'&&!gesture&&!hitPreview(x,e.clientY))point(anchorAt(x))
+      })
+      target.addEventListener('click',e=>{
         if(!load?.selectedId)return
-        point(x)
-        actions.place()
-        focus(deck)
+        if(hitPreview(x,e.clientY))placeHere()
+        else placeAtColumn(x)
       })
       columns.push(target);deckColumns.append(target)
     }
   }
+  // One icon and a single continuous outline per item make irregular footprints
+  // readable at phone size; reuse the image nodes while a pointer crosses the grid.
+  const boardIcons=new Map<string,HTMLImageElement>()
   function renderCells(view:LoadView){
-    const palette=new Map(view.cargo.map(item=>[item.id,item.color]))
-    for(const cell of cells){cell.className='deck-cell';cell.removeAttribute('style')}
+    const palette=new Map(view.cargo.map(item=>[item.id,item]))
+    const used=new Set<string>()
+    for(const cell of cells)if(cell.classList.length>1){cell.className='deck-cell';cell.removeAttribute('style')}
     function paint(p:PackedPiece,ghost:boolean){
+      const piece=palette.get(p.id)
+      const width=1+Math.max(...p.cells.map(c=>c.x))
+      const height=1+Math.max(...p.cells.map(c=>c.y))
+      if(ghost)footprint=width
       for(const delta of p.cells){
         const x=p.x+delta.x,y=p.y+delta.y
         if(x<0||x>=view.columns||y<0||y>=view.rows)continue
         const cell=cells[y*view.columns+x]
-        cell.style.setProperty('--cargo-ink',palette.get(p.id)??'#ac653e')
-        cell.classList.add(ghost?'ghost':'occupied')
+        cell.style.setProperty('--cargo-ink',piece?.color??'#ac653e')
+        cell.className=ghost?'deck-cell ghost':'deck-cell occupied'
         if(p.id===view.movedId)cell.classList.add('moved')
-        else if(p.id===view.selectedId)cell.classList.add('selected')
+        const has=(dx:number,dy:number)=>p.cells.some(c=>c.x===delta.x+dx&&c.y===delta.y+dy)
+        cell.style.borderWidth=[has(0,1),has(1,0),has(0,-1),has(-1,0)].map(hit=>hit?'0':'2px').join(' ')
       }
+      if(!piece?.icon)return
+      const key=ghost?'preview':p.id
+      used.add(key)
+      let icon=boardIcons.get(key)
+      if(!icon){
+        icon=make('img','deck-icon');icon.alt='';icon.draggable=false;icon.decoding='async'
+        boardIcons.set(key,icon);deckArt.append(icon)
+      }
+      const url=skinUrl(piece.icon)
+      if(icon.src!==url)icon.src=url
+      icon.classList.toggle('preview',ghost)
+      // For L and T shapes keep the portrait inside the densest row.
+      const rows=Array.from({length:height},(_,i)=>p.cells.filter(c=>c.y===i))
+      const full=height*width===p.cells.length
+      const dense=rows.reduce((a,b)=>b.length>a.length?b:a)
+      const x=full?p.x:p.x+Math.min(...dense.map(c=>c.x))
+      const y=full?p.y:p.y+dense[0].y
+      icon.style.left=x*100/view.columns+'%'
+      icon.style.bottom=y*100/view.rows+'%'
+      icon.style.width=(full?width:dense.length)*100/view.columns+'%'
+      icon.style.height=(full?height:1)*100/view.rows+'%'
     }
-    for(const p of view.placements)paint(p,false)
+    for(const p of view.placements)if(!view.preview||p.id!==view.selectedId)paint(p,false)
     if(view.preview)paint(view.preview,true)
+    for(const [key,icon] of boardIcons)if(!used.has(key)){icon.remove();boardIcons.delete(key)}
     const col=clamp(view.column??0,0,Math.max(0,view.columns-1))
-    columns.forEach((b,i)=>{b.classList.toggle('pointed',i===col&&!!view.selectedId);b.disabled=!view.selectedId})
-    deck.setAttribute('aria-label',view.selectedId?'Packing deck. Column '+(col+1)+' of '+view.columns:'Packing deck')
+    columns.forEach((b,i)=>{
+      b.classList.toggle('pointed',!!view.selectedId&&i>=col&&i<col+footprint)
+      b.disabled=!view.selectedId
+    })
+    deck.classList.toggle('blocked',!!view.selectedId&&!view.preview)
+    el('deck-drop').hidden=!!view.placements.length||!!view.selectedId
+    deck.setAttribute('aria-label',view.selectedId?'Packing grid. Column '+(col+1)+' of '+view.columns:'Packing grid')
   }
   function miniShape(node:HTMLElement,item:Piece){
     const key=item.cells.map(c=>c.x+':'+c.y).join(',')
@@ -289,12 +438,19 @@ export function mountLastBumpUi(actions:ShellActions,options:ShellOptions={}){
         const icon=make('span','cargo-visual');icon.setAttribute('aria-hidden','true')
         const copy=make('span','cargo-copy');copy.append(make('strong'),make('small'))
         b.append(icon,copy)
+        const tick=document.createElementNS('http://www.w3.org/2000/svg','svg')
+        tick.setAttribute('viewBox','0 0 20 20');tick.setAttribute('aria-hidden','true')
+        const path=document.createElementNS(tick.namespaceURI,'path')
+        path.setAttribute('d','M3 10l5 5 9-10');tick.append(path);b.append(tick)
+        b.addEventListener('pointerdown',e=>startDrag(e,b!))
+        b.addEventListener('contextmenu',e=>e.preventDefault())
         b.addEventListener('click',()=>{
           const current=load
           if(!current)return
           const placed=current.placements.some(p=>p.id===item.id)
           if(placed&&current.mode!=='rescue'&&actions.remove)actions.remove(item.id)
-          else actions.selectCargo(item.id)
+          else if(current.selectedId!==item.id)actions.selectCargo(item.id)
+          if(load?.selectedId)focus(deck)
         })
         cargoNodes.set(item.id,b)
       }
@@ -307,7 +463,7 @@ export function mountLastBumpUi(actions:ShellActions,options:ShellOptions={}){
       const visual=b.children[0] as HTMLElement
       if(item.icon){
         let image=visual.querySelector('img')
-        if(!image){image=make('img');image.alt='';image.decoding='async';visual.replaceChildren(image)}
+        if(!image){image=make('img');image.alt='';image.draggable=false;image.decoding='async';visual.replaceChildren(image)}
         const src=skinUrl(item.icon);if(image.src!==src)image.src=src
       }else{
         let shape=visual.querySelector<HTMLElement>('.mini-shape')
@@ -316,35 +472,65 @@ export function mountLastBumpUi(actions:ShellActions,options:ShellOptions={}){
       }
       const copy=b.children[1]!
       setText(copy.children[0] as HTMLElement,item.name)
-      setText(copy.children[1] as HTMLElement,moved?'Moved':onDeck?'On deck':selected?'Selected':item.note??'Ready to load')
+      const meaning=onDeck&&view.mode!=='rescue'?'Tap to remove':moved?'Moved':onDeck?'Pick to move':item.note??'Ready to load'
+      setText(copy.children[1] as HTMLElement,meaning)
+      b.title=item.name+' · '+meaning
+      b.setAttribute('aria-label',item.name+', '+meaning)
     })
+  }
+  const handling:Record<string,string>={
+    toolbox:'Heavy. Pack it low.',chest:'Heavy. Pack it low.',eggs:'Fragile. Keep weight off it.',
+    lantern:'Glass. Support its base.',milk:'Tall. Give it a wide base.',apples:'Wide. Support both ends.',
+    flowers:'Keep it upright.',clock:'Fragile. Support its base.',crock:'Heavy and brittle. Pack it low.',
+    jars:'Glass. Keep weight off it.',rope:'Dense. Pack it low.',linens:'Light. Pack it on top.'
   }
   function showLoad(view:LoadView){
     load=view
     const rescue=view.mode==='rescue',changed=showPhase(rescue?'rescue':'load')
     const route=el('game-route');setText(route,view.route??'');route.hidden=!view.route
-    setText(el('load-title'),view.title??(rescue?'Save the load':'Load the cart'))
-    setText(el('load-count'),view.placements.length+' / '+view.cargo.length+' loaded')
-    setText(el('load-hint'),view.help??(rescue?'Move one piece, then continue.':'Pick cargo, then tap a column to drop it.'))
-    if(view.notice!==undefined){loadMessage=view.notice;setText(el('load-status'),loadMessage)}
-    else if(changed){loadMessage='';setText(el('load-status'),'')}
+    const selected=view.cargo.find(c=>c.id===view.selectedId)
+    const shape=view.selectedCells??view.preview?.cells??selected?.cells
+    footprint=shape?1+Math.max(0,...shape.map(c=>c.x)):1
+    const ready=view.canRide
+    const click=matchMedia('(pointer:coarse)').matches?'Tap':'Click'
+    const title=ready?'The cart drives itself':selected?selected.name:rescue?'Move one item':'Pick or drag an item'
+    const tip=selected?handling[selected.id]??selected.note??'':''
+    setText(el('load-title'),view.title??title)
+    setText(el('load-count'),rescue?(ready?'Move made':'One move'):view.placements.length+' of '+view.cargo.length+' packed')
+    const hint=ready?(rescue?'Send it or undo your move.':click+' a checked item to unload.'):
+      selected?(!view.preview?'No room here. Try another spot or rotate.':click+' the grid to place it. '+tip):
+      rescue?'Choose one item and give it a new spot.':click+' an item below, then '+click.toLowerCase()+' the grid.'
+    setText(el('load-hint'),hint)
+    // Placement confirmations are already shown by the title, count and tray.
+    const msg=view.notice??(changed?'':loadMessage)
+    loadMessage=msg.endsWith(' selected.')||msg==='Turned 90°.'||msg.startsWith('All six are in.')||msg==='Cart loaded. Send it over the bumps.'||msg==='Move locked in. Send the cart.'?'':msg
+    setText(el('load-status'),loadMessage)
     board(view);renderCells(view);renderCargo(view)
-    button('rotate').disabled=!(view.canRotate??Boolean(view.selectedId))
+    button('rotate').disabled=ready||!(view.canRotate??Boolean(view.selectedId))
     button('undo').disabled=!(actions.undo&&view.canUndo)
-    button('ride').disabled=!view.canRide
-    setText(button('ride'),view.rideLabel??(rescue?'Continue ride':'Ride route'))
+    button('ride').disabled=!ready
+    button('ride').hidden=!ready
+    button('rotate').hidden=!selected||ready
+    button('undo').hidden=!view.canUndo
+    button('place').hidden=!selected||ready
+    button('place').disabled=!view.preview
+    setText(button('place'),view.preview?'Place '+(selected?.name??'here'):'Choose a spot')
+    setText(button('ride'),view.rideLabel??(rescue?'Send rescue cart':'Send the cart'))
+    el('load-tip').hidden=!!selected||ready
+    setText(el('load-tip'),rescue?'One item can change the result.':'Heavy items low. Fragile items on top.')
     if(changed)focus(deck)
   }
-  onClick('rotate',actions.rotate)
-  onClick('undo',()=>actions.undo?.())
+  onClick('place',placeHere)
+  onClick('rotate',()=>{actions.rotate();focus(deck)})
+  onClick('undo',()=>{actions.undo?.();focus(load?.canRide?button('ride'):deck)})
   onClick('ride',actions.ride)
   window.addEventListener('keydown',e=>{
     if(e.defaultPrevented||e.altKey||e.metaKey||e.ctrlKey)return
     if(document.querySelector('dialog[open]'))return
     if(e.key==='Escape'&&['load','rescue','ride'].includes(phase)){
-      e.preventDefault();togglePause();return
+      e.preventDefault();if(gesture)cancelDrag();else togglePause();return
     }
-    if(!load||!['load','rescue'].includes(phase))return
+    if(!load||gesture||!['load','rescue'].includes(phase))return
     const target=e.target
     if(target instanceof HTMLInputElement||target instanceof HTMLSelectElement||target instanceof HTMLTextAreaElement)return
     if(!e.repeat&&e.key.toLowerCase()==='r'&&!button('rotate').disabled){e.preventDefault();actions.rotate();return}
@@ -353,7 +539,7 @@ export function mountLastBumpUi(actions:ShellActions,options:ShellOptions={}){
       e.preventDefault()
       point((load.column??0)+(e.key==='ArrowLeft'?-1:1))
     }else if(!e.repeat&&(e.key==='Enter'||e.key===' ')&&load.selectedId){
-      e.preventDefault();actions.place()
+      e.preventDefault();placeHere()
     }
   })
 
@@ -451,7 +637,7 @@ export function mountLastBumpUi(actions:ShellActions,options:ShellOptions={}){
   setAssets()
   syncPrefs(false)
   button('play').disabled=true
-  return {canvas,showMenu,showLoading,showLoad,showRide,showResults,showShare,setNotice,setAssets,
+  return {canvas,placeAtColumn,showMenu,showLoading,showLoad,showRide,showResults,showShare,setNotice,setAssets,
     get preferences():Preferences{return {sound:prefs.sound,quality:prefs.quality,reducedMotion:prefs.reducedMotion}},
     get screen(){return phase}}
 }

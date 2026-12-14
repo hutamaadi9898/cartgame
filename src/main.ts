@@ -1,7 +1,7 @@
 import { mountLastBumpUi, type LoadView, type Preferences, type RideView } from './ui'
 import {
   SCENARIOS, canRemove, completeLayout, dailyScenario, dropPlacement, evaluate, findRescue,
-  getScenario, sampleRun, shapeCells, simulate, suggestPlacement,
+  getScenario, packingWarning, sampleRun, shapeCells, simulate,
   type Placement, type RunFrame, type RunResult, type RunSummary, type Scenario, type Turn,
 } from './engine'
 import {
@@ -15,12 +15,11 @@ const audio=createDispatchAudio(),records=createLocalDispatch()
 const art=(file:string)=>new URL(import.meta.env.BASE_URL+'art/'+file,location.href).href
 const notes:Record<string,string>={apples:'Low, wide',eggs:'Fragile',milk:'Tippy upright',toolbox:'Heavy',crock:'Heavy, brittle',flowers:'Uneven base',lantern:'Glass, fragile',rope:'Dense',chest:'Very heavy',clock:'Fragile',jars:'Fragile glass',linens:'Soft, light'}
 const thumbnail=(id:string)=>art('thumb-'+id+'.webp')
-const currentDaily=dailyScenario()
 let route:Scenario=SCENARIOS[0], placements:Placement[]=[]
 let historyDeck:Placement[][]=[]
 let choice:string|null=null, column=4, turn:Turn=0
 let invitation:RescueChallenge|null=null,baseline:RunSummary|null=null
-let result:RunResult|null=null,shareable:RescueChallenge|null=null,elapsed=0
+let result:RunResult|null=null,shareable:RescueChallenge|null=null,shareSavesAll=false,elapsed=0
 let screen:'menu'|'load'|'ride'|'result'='menu'
 let raf=0,paintTicket=0,previous=0,lastHud=-1,lastRoad=-1,lastBreak=-1,latestRun=0
 let paused=false,replayingRun=false
@@ -32,6 +31,7 @@ let launchedAt=0,panelMessage=''
 
 const ui=mountLastBumpUi({
   start:beginRoute,selectCargo,pointColumn,place,rotate,remove,undo,ride,
+  pickColumn:pickColumnOnCart,
   rescue(id){if(id==='skip'&&screen==='ride')finish()},
   restart(){if(invitation){resetLoad(invitation.placements);return}if(result?.delivered===route.cargo.length){const i=SCENARIOS.findIndex(s=>s.id===route.id);void beginRoute(SCENARIOS[(i+1)%SCENARIOS.length].id);return}resetLoad([])},
   edit(){if(screen==='result')resetLoad(placements)},
@@ -42,7 +42,7 @@ const ui=mountLastBumpUi({
   share:publishShare,
 },{sound:true,quality:true})
 
-ui.setAssets({titleMobile:'art/title-phone.webp'})
+ui.setAssets({titleMobile:'art/title-phone.webp',primary:'art/hud2-primary.webp',secondary:'art/hud2-secondary.webp',light:'art/hud2-light.webp',fascia:'art/hud2-fascia.webp',card:'art/hud2-card.webp',chip:'art/hud2-chip.webp'})
 applyPreferences(ui.preferences)
 
 function applyPreferences(next:Preferences){
@@ -65,7 +65,7 @@ function setupFallback(){
 function ensureVisual(){
   return visualPromise??=import('./visual').then(mod=>{
     try{
-      visual=mod.createLastBumpView(ui.canvas,{quality:prefs.quality==='low'?'low':'balanced',reducedMotion:prefs.reducedMotion,roadTextureUrl:art('road.webp'),warehouseTextureUrl:art('warehouse-wall.webp'),cardboardTextureUrl:art('cardboard.webp'),foliageTextureUrl:art('foliage.webp'),onVisualDirty:queueLoadPaint})
+      visual=mod.createLastBumpView(ui.canvas,{quality:prefs.quality==='low'?'low':'balanced',reducedMotion:prefs.reducedMotion,roadTextureUrl:art('road.webp'),warehouseTextureUrl:art('warehouse-wall.webp'),cardboardTextureUrl:art('cardboard.webp'),foliageTextureUrl:art('foliage.webp'),panoramaTextureUrl:art('coast.webp'),deckTextureUrl:art('deck-oak.webp'),onVisualDirty:queueLoadPaint})
       ui.canvas.addEventListener('webglcontextlost',e=>{
         e.preventDefault()
         setupFallback();visual=null
@@ -75,6 +75,7 @@ function ensureVisual(){
   }).catch(()=>setupFallback())
 }
 function routes(selected=route.id){
+  const currentDaily=dailyScenario()
   return [...SCENARIOS.map(s=>({id:s.id,title:s.title,note:s.description,selected:s.id===selected})),
     {id:currentDaily.id,title:currentDaily.title,note:currentDaily.description,selected:currentDaily.id===selected}]
 }
@@ -146,10 +147,7 @@ function resetLoad(next:readonly Placement[]){
   }
   visual?.setScenario(route)
   visual?.setMode('load')
-  if(!invitation&&placements.length===0){
-    const first=[...unsent()].sort((a,b)=>b.mass-a.mass)[0]
-    if(first)choose(first.id,true)
-  }else updateLoad()
+  updateLoad()
 }
 function choose(id:string,quiet=false){
   const spec=route.cargo.find(c=>c.id===id)
@@ -158,9 +156,8 @@ function choose(id:string,quiet=false){
   const moved=invitation?changedCargo(invitation.placements,placements)?.[0]:null
   if(moved&&moved!==id){panelMessage='One item only. Undo first to choose a different one.';return updateLoad()}
   choice=id
-  const suggestion=suggestPlacement(route,placements,id,current?.turn)
-  turn=current?.turn??suggestion?.turn??0
-  column=current?.x??suggestion?.x??Math.floor(route.board.columns/2)-1
+  turn=current?.turn??0
+  column=fitColumn(spec.id,current?.x??column,turn)
   if(!quiet){audio.unlock();audio.cue('rotate')}
   panelMessage=quiet?'':spec.name+' selected.'
   updateLoad()
@@ -169,9 +166,14 @@ function selectCargo(id:string){
   if(screen!=='load'||paused)return
   choose(id)
 }
+function fitColumn(id:string,x:number,orientation:Turn){
+  const item=route.cargo.find(c=>c.id===id)
+  const width=item?1+Math.max(...shapeCells(item,orientation).map(c=>c.x)):1
+  return Math.max(0,Math.min(route.board.columns-width,x))
+}
 function pointColumn(x:number){
   if(screen!=='load'||paused||!Number.isInteger(x))return
-  column=Math.min(route.board.columns-1,Math.max(0,x))
+  column=fitColumn(choice??'',x,turn)
   panelMessage=''
   updateLoad()
 }
@@ -179,6 +181,7 @@ function rotate(){
   if(screen!=='load'||paused||!choice)return
   audio.unlock();audio.cue('rotate')
   turn=((turn+1)%4) as Turn
+  column=fitColumn(choice,column,turn)
   panelMessage='Turned 90°.'
   updateLoad()
 }
@@ -189,7 +192,7 @@ function saveHistory(){
 function place(){
   if(screen!=='load'||paused||!choice)return
   const next=settingPreview()
-  if(!next){audio.unlock();audio.cue('invalid');panelMessage='No space there. Try another column or turn the piece.';return updateLoad()}
+  if(!next){audio.unlock();audio.cue('invalid');panelMessage='It won’t fit there. Try another spot or turn it.';return updateLoad()}
   const previousPlacement=placements.find(p=>p.id===next.id)
   if(previousPlacement&&previousPlacement.x===next.x&&previousPlacement.y===next.y&&previousPlacement.turn===next.turn){
     panelMessage='That piece has not moved. Pick a different spot or turn it.'
@@ -200,12 +203,14 @@ function place(){
   saveHistory();placements=nextLayout
   audio.unlock();audio.cue('place')
   if(invitation){
-    panelMessage=canRide()?'Move locked in. Send the cart.':'Choose one different position or turn.'
+    const ready=canRide()
+    if(ready)choice=null
+    panelMessage=ready?'':'Choose one different position or turn.'
     updateLoad()
   }else{
-    const available=unsent()
-    if(available.length){choose(available[0].id,true)}
-    else {choice=null;panelMessage='Cart loaded. Send it over the bumps.';updateLoad()}
+    choice=null
+    panelMessage=''
+    updateLoad()
   }
 }
 function undo(){
@@ -214,10 +219,13 @@ function undo(){
   if(historyDeck.length){
     const removed=placements.find(c=>!historyDeck.at(-1)?.some(p=>p.id===c.id&&p.x===c.x&&p.y===c.y&&p.turn===c.turn))
     placements=historyDeck.pop()??[]
-    const next=removed?.id??choice??unsent()[0]?.id
+    const pending=unsent()
+    const next=invitation&&!canRide()?removed?.id:pending.find(c=>c.id===removed?.id||c.id===choice)?.id
+    choice=null
     if(next)choose(next,true)
   }else if(invitation&&changedCargo(invitation.placements,placements)?.length){
     placements=invitation.placements.map(p=>({...p}))
+    choice=null
   }else return
   audio.cue('rotate');panelMessage='Last move undone.';updateLoad()
 }
@@ -233,19 +241,7 @@ function shipPiece(p:Placement){
 }
 function contactNote(ghost:Placement|null){
   const next=ghost?[...placements.filter(p=>p.id!==ghost.id),ghost]:placements
-  const cells=new Map<string,string>()
-  for(const p of next)for(const c of shipPiece(p).cells)cells.set((p.x+c.x)+','+(p.y+c.y),p.id)
-  for(const p of next){
-    const heavy=route.cargo.find(c=>c.id===p.id)!
-    if(heavy.mass<2.2)continue
-    for(const c of shipPiece(p).cells){
-      const below=cells.get((p.x+c.x)+','+(p.y+c.y-1))
-      if(!below||below===p.id)continue
-      const fragile=route.cargo.find(item=>item.id===below)!
-      if(fragile.durability<2.3)return heavy.name+' rests on '+fragile.name.toLowerCase()+'. Fragile cargo is safer on top.'
-    }
-  }
-  return ''
+  return packingWarning(route,next)
 }
 function updateLoad(){
   const ghost=settingPreview()
@@ -254,9 +250,9 @@ function updateLoad(){
   const view:LoadView={
     mode:invitation?'rescue':'load',route:route.title,columns:route.board.columns,rows:route.board.rows,
     cargo:route.cargo.map(c=>({...c,note:notes[c.id],icon:thumbnail(c.id)})),
-    placements:placements.map(shipPiece),selectedId:choice,column,preview:ghost?shipPiece(ghost):null,
+    placements:placements.map(shipPiece),selectedId:choice,selectedCells:choice?shapeCells(route.cargo.find(c=>c.id===choice)!,turn):undefined,column,preview:ghost?shipPiece(ghost):null,
     canRide:canRide(),canRotate:!!choice,canUndo:historyDeck.length>0||!!move,movedId:move,
-    help:invitation?(selectedName?selectedName+': choose its one new position.':'Move or turn one item. Then send the cart.'):(selectedName?selectedName+': tap a column to load it.':'Pick cargo, then tap a column. Keep heavy cargo low.'),
+    help:invitation?(selectedName?'Choose a new spot for '+selectedName.toLowerCase()+'.':'Move or turn one item. Then send the cart.'):(selectedName?'Drop '+selectedName.toLowerCase()+' where you want it.':placements.length===route.cargo.length?'All packed. Send the cart.':'Pick or drag an item to start packing.'),
     notice:panelMessage||contactNote(ghost),
     rideLabel:invitation?.attempt?'Replay their move':invitation?'Send rescue cart':'Send the cart',
   }
@@ -305,7 +301,7 @@ function drawRide(frame:RunFrame,dt:number){
   lastRoad=road.length;lastBreak=losses.length
   const next=route.road.find(e=>e.time>elapsed)
   const previousProblem=losses.at(-1)
-  const status=previousProblem?previousProblem.name+' '+previousProblem.reason+' at '+previousProblem.event.toLowerCase()+'.':next?'Next: '+next.label+'.':'Rolling into the depot.'
+  const status=previousProblem?previousProblem.name+' '+previousProblem.reason+' at '+previousProblem.event.toLowerCase()+'.':''
   const alive=route.cargo.length-losses.length
   const view:RideView={
     route:replayingRun?'Replay · '+route.title:route.title,stats:[{label:'Intact',value:alive+'/'+route.cargo.length},{label:'Road checks',value:road.length+'/'+route.road.length}],
@@ -338,24 +334,26 @@ function finish(){
   if(!invitation&&!replayingRun)records.record(route.id,result.score)
   audio.cue(complete?'success':'result')
   const issues=result.breaks.map(b=>b.name+' '+b.reason+' at '+b.event.toLowerCase()+'. '+b.hint)
+  const repair=!invitation&&!complete?findRescue(route,placements,result):null
+  shareSavesAll=repair?.delivered===count
   if(invitation)shareable=rescueResponse(invitation,placements)
-  else if(!complete&&findRescue(route,placements,result))shareable={scenarioId:route.id,placements:result.placements}
+  else if(repair)shareable={scenarioId:route.id,placements:result.placements}
   else shareable=null
   const stats=[{label:'Delivered',value:result.delivered+'/'+count},{label:'Score',value:result.score}]
   if(baseline)stats.push({label:'Original delivery',value:baseline.delivered+'/'+count})
   else {const best=records.best(route.id);if(best!==null)stats.push({label:'Best on this device',value:best})}
   ui.showResults({
     route:route.title,
-    title:invitation?(better?'Rescue improved':'Same trouble, new attempt'):complete?'Everything made it':'Delivery report',
+    title:invitation?(better?'Rescue improved':'Same trouble, new attempt'):complete?'All '+count+' delivered':result.delivered+' of '+count+' delivered',
     note:complete?'Not a scratch. Try another route or see if you can repeat it.':
-      shareable&&!invitation?'Send this exact load to a friend. They get one move.':invitation?'Compare this delivery with the original load.':'Look at the first loss, then change the load and try again.',
-    stats,detail:issues.slice(0,4),againLabel:invitation?'Reset rescue':complete?'Next route':'New load',primaryAgain:complete,canEdit:!invitation,canShare:!!shareable,shareLabel:invitation?'Share result':'Share rescue challenge',
+      invitation?'Compare this delivery with the original load.':'Adjust the load and run the same road again.',
+    stats,detail:issues.slice(0,4),againLabel:invitation?'Reset rescue':complete?'Next route':'New load',primaryAgain:complete,canEdit:!invitation,canShare:!!shareable,shareLabel:invitation?'Share result':shareSavesAll?'Share one-move rescue':'Share one-move challenge',
   })
 }
 async function publishShare(kind:'share'|'copy'='share'){
   if(!shareable||!result)return {message:'There is no rescue link for this load.'}
   const encoded=challengeURL(location.href,shareable)
-  const headline=invitation&&baseline?rescueResultText({delivered:result.delivered,total:route.cargo.length,baselineDelivered:baseline.delivered,improved:improvedFrom(result,baseline)}):'Can you save my Last Bump delivery in one move?'
+  const headline=invitation&&baseline?rescueResultText({delivered:result.delivered,total:route.cargo.length,baselineDelivered:baseline.delivered,improved:improvedFrom(result,baseline)}):shareSavesAll?'Can you save my Last Bump delivery in one move?':'Can you improve my Last Bump delivery in one move?'
   if(kind==='share'&&typeof navigator.share!=='function')return {message:'Copy this rescue link.',url:encoded}
   const outcome=await shareChallenge(encoded,{kind,text:headline})
   if(outcome==='manual')return {message:'Copy this rescue link.',url:encoded}
@@ -391,7 +389,6 @@ function fallbackFrame(frame:RunFrame){
   for(const p of frame.cargo)paintCargo(p)
   const ghost=screen==='load'?settingPreview():null
   if(ghost)paintCargo(ghost,true)
-  ctx.fillStyle='#eadac1';ctx.font='12px system-ui';ctx.fillText('Compatibility view',14,20)
 }
 function paint(p:RunFrame,dt:number){
   if(visual){visual.render(p,dt);return}
@@ -405,11 +402,15 @@ document.addEventListener('visibilitychange',()=>{
   else if(screen==='load')queueLoadPaint()
 })
 new ResizeObserver(()=>{if(screen==='load')queueLoadPaint();else if(screen==='ride'&&paused&&result)paint(sampling(),0)}).observe(ui.canvas)
+function pickColumnOnCart(clientX:number,clientY:number){
+  if(screen!=='load'||paused||!visual)return null
+  const hit=visual.pickLoad(clientX,clientY)
+  return hit&&hit.y<route.board.rows+1?hit.x:null
+}
 ui.canvas.addEventListener('click',event=>{
-  if(screen!=='load'||paused||!choice||!visual)return
-  const x=visual.pickLoad(event.clientX,event.clientY)
-  if(x===null||x.y>=route.board.rows+1)return
-  pointColumn(x.x);place()
+  if(!choice)return
+  const column=pickColumnOnCart(event.clientX,event.clientY)
+  if(column!==null)ui.placeAtColumn(column)
 })
 window.addEventListener('pointerdown',()=>audio.unlock(),{capture:true,passive:true})
 window.addEventListener('keydown',()=>audio.unlock(),{capture:true,passive:true})
