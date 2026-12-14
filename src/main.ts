@@ -1,6 +1,6 @@
 import { mountLastBumpUi, type LoadView, type Preferences, type RideView } from './ui'
 import {
-  SCENARIOS, canRemove, completeLayout, dailyScenario, dropPlacement, evaluate, findRescue,
+  SCENARIOS, axleDelay, canRemove, completeLayout, dailyScenario, dropPlacement, evaluate, findRescue,
   getScenario, packingWarning, sampleRun, shapeCells, simulate,
   type Placement, type RunFrame, type RunResult, type RunSummary, type Scenario, type Turn,
 } from './engine'
@@ -9,7 +9,10 @@ import {
   rescueResponse, rescueResultText, shareChallenge, validateChallengeLayout, type RescueChallenge,
 } from './challenge'
 import { createDispatchAudio } from './audio'
+import { drawFallbackRide } from './fallback-ride'
 import { createLocalDispatch } from './storage'
+import { damageLabel } from './damage-label'
+import { nextRideSample } from './impact-clock'
 
 const audio=createDispatchAudio(),records=createLocalDispatch()
 const art=(file:string)=>new URL(import.meta.env.BASE_URL+'art/'+file,location.href).href
@@ -21,13 +24,14 @@ let choice:string|null=null, column=4, turn:Turn=0
 let invitation:RescueChallenge|null=null,baseline:RunSummary|null=null
 let result:RunResult|null=null,shareable:RescueChallenge|null=null,shareSavesAll=false,elapsed=0
 let screen:'menu'|'load'|'ride'|'result'='menu'
-let raf=0,paintTicket=0,previous=0,lastHud=-1,lastRoad=-1,lastBreak=-1,latestRun=0
+let raf=0,paintTicket=0,previous=0,lastHud=-1,lastFront=0,lastRear=0,lastBreak=0,latestRun=0
 let paused=false,replayingRun=false
 let prefs:Preferences={sound:true,reducedMotion:false,quality:'balanced'}
 let visual:ReturnType<typeof import('./visual').createLastBumpView>|null=null
 let visualPromise:Promise<void>|null=null
 let canvasFallback:HTMLCanvasElement|null=null,visualUnavailable=false
-let launchedAt=0,panelMessage=''
+let launchedAt=0,panelMessage='',timeOwed=0,impactBeats:number[]=[]
+let groundCues:{id:string;time:number;reason:string}[]=[]
 
 const ui=mountLastBumpUi({
   start:beginRoute,selectCargo,pointColumn,place,rotate,remove,undo,ride,
@@ -36,7 +40,7 @@ const ui=mountLastBumpUi({
   restart(){if(invitation){resetLoad(invitation.placements);return}if(result?.delivered===route.cargo.length){const i=SCENARIOS.findIndex(s=>s.id===route.id);void beginRoute(SCENARIOS[(i+1)%SCENARIOS.length].id);return}resetLoad([])},
   edit(){if(screen==='result')resetLoad(placements)},
   menu:backToMenu,watch:watchRun,
-  pause(){paused=true;previous=0;stop()},
+  pause(){paused=true;previous=0;timeOwed=0;stop()},
   resume(){paused=false;previous=0;if(screen==='ride')schedule();else queueLoadPaint()},
   settings:applyPreferences,
   share:publishShare,
@@ -143,7 +147,7 @@ function resetLoad(next:readonly Placement[]){
   column=Math.floor(route.board.columns/2)-1;turn=0;panelMessage=''
   if(invitation&&baseline){
     const loss=baseline.breaks[0]
-    panelMessage=loss?loss.name+' '+loss.reason+' at '+loss.event.toLowerCase()+'. Original: '+baseline.delivered+'/'+route.cargo.length+'.':('Original delivery: '+baseline.delivered+'/'+route.cargo.length+'.')
+    panelMessage=loss?loss.name+' '+damageLabel(loss.id,loss.reason)+' at '+loss.event.toLowerCase()+'. Original: '+baseline.delivered+'/'+route.cargo.length+'.':('Original delivery: '+baseline.delivered+'/'+route.cargo.length+'.')
   }
   visual?.setScenario(route)
   visual?.setMode('load')
@@ -281,7 +285,10 @@ function watchRun(){
 function enterRide(replay:boolean){
   screen='ride';replayingRun=replay
   visual?.setMode('ride');visual?.setGhost(null)
-  elapsed=0;previous=0;lastRoad=-1;lastBreak=-1;lastHud=-1;launchedAt=performance.now()
+  elapsed=0;previous=0;lastFront=0;lastRear=0;lastBreak=0;lastHud=-1;timeOwed=0;launchedAt=performance.now()
+  groundCues=[]
+  const wheelLag=axleDelay(route.board.columns)
+  impactBeats=route.road.flatMap(e=>e.kind==='brake'?[e.time,e.time+.14]:[e.time,e.time+.12,e.time+wheelLag])
   drawRide(sampling(),0)
   schedule()
 }
@@ -292,20 +299,45 @@ function sampling(){
 function drawRide(frame:RunFrame,dt:number){
   if(!result)return
   paint(frame,dt)
-  if(elapsed-lastHud<.12)return
+  // Trigger sound from the exact simulation clock, never from the throttled HUD.
+  const oldFront=lastFront,oldBreak=lastBreak,threshold=elapsed+1e-8
+  while(lastFront<route.road.length&&route.road[lastFront].time<=threshold){
+    const hazard=route.road[lastFront++]
+    audio.cue('bump',{kind:hazard.kind,strength:hazard.strength})
+  }
+  const rearDelay=axleDelay(route.board.columns)
+  while(lastRear<route.road.length&&route.road[lastRear].time+rearDelay<=threshold){
+    const hazard=route.road[lastRear++]
+    if(hazard.kind!=='brake')audio.cue('bump',{kind:hazard.kind,strength:hazard.strength,rear:true})
+  }
+  while(lastBreak<result.breaks.length&&result.breaks[lastBreak].time<=threshold){
+    const loss=result.breaks[lastBreak++]
+    const ground=loss.reason==='slid off'?frame.cargo.find(piece=>piece.id===loss.id)?.groundAt:undefined
+    if(ground!==undefined&&ground>threshold)groundCues.push({id:loss.id,time:ground,reason:loss.reason})
+    else audio.cue('break',{cargo:loss.id,reason:loss.reason})
+  }
+  for(let i=groundCues.length-1;i>=0;i--){
+    const loss=groundCues[i]
+    if(loss.time>threshold)continue
+    audio.cue('break',{cargo:loss.id,reason:loss.reason})
+    groundCues.splice(i,1)
+  }
+  if(oldFront===lastFront&&oldBreak===lastBreak&&elapsed-lastHud<.09)return
   lastHud=elapsed
-  const losses=result.breaks.filter(b=>b.time<=elapsed)
-  const road=route.road.filter(e=>e.time<=elapsed)
-  if(lastRoad!==road.length&&road.length)audio.cue('bump')
-  if(lastBreak!==losses.length&&losses.length)audio.cue('break')
-  lastRoad=road.length;lastBreak=losses.length
-  const next=route.road.find(e=>e.time>elapsed)
-  const previousProblem=losses.at(-1)
-  const status=previousProblem?previousProblem.name+' '+previousProblem.reason+' at '+previousProblem.event.toLowerCase()+'.':''
-  const alive=route.cargo.length-losses.length
+  const next=route.road[lastFront]
+  const hazard=route.road[lastFront-1]
+  const loss=result.breaks[lastBreak-1]
+  const newLoss=loss&&elapsed-loss.time<2.8
+  const cleared=lastBreak<route.cargo.length&&hazard&&elapsed-hazard.time>=rearDelay+.08&&elapsed-hazard.time<1.55
+  const clearName=lastBreak?'remaining cargo held':'all cargo held'
+  const coincident=newLoss?result.breaks.filter(b=>b.time===loss.time).length-1:0
+  const status=newLoss?loss.name+' '+damageLabel(loss.id,loss.reason)+' at '+loss.event.toLowerCase()+'.'+(coincident?' +'+coincident+' more.':''):
+    cleared?hazard.label+' • '+clearName+'.':''
+  const alive=route.cargo.length-lastBreak
   const view:RideView={
-    route:replayingRun?'Replay · '+route.title:route.title,stats:[{label:'Intact',value:alive+'/'+route.cargo.length},{label:'Road checks',value:road.length+'/'+route.road.length}],
-    meter:{label:next?next.label+' · '+Math.max(1,Math.ceil(next.time-elapsed))+'s':'Finish ahead',value:elapsed,max:result.duration},
+    route:replayingRun?'Replay · '+route.title:route.title,stats:[{label:'Intact',value:alive+'/'+route.cargo.length},{label:'Road checks',value:lastFront+'/'+route.road.length}],
+    meter:{label:hazard&&elapsed-hazard.time<rearDelay+.08?hazard.label+' • Contact':
+      next?next.label+' · '+Math.max(1,Math.ceil(next.time-elapsed))+'s':'Finish ahead',value:elapsed,max:result.duration},
     notice:status,choices:[{id:'skip',label:'Skip to results'}],
   }
   ui.showRide(view)
@@ -317,7 +349,9 @@ function frame(now:number){
   raf=0
   if(!result||paused||document.hidden||screen!=='ride')return
   const dt=previous?Math.max(0,Math.min(.25,(now-previous)/1000)):0
-  previous=now;elapsed=Math.min(result.duration,elapsed+dt)
+  previous=now
+  const next=nextRideSample(elapsed,dt,timeOwed,result.duration,impactBeats)
+  elapsed=next.time;timeOwed=next.owed
   drawRide(sampling(),dt)
   if(elapsed>=result.duration)finish()
   else schedule()
@@ -333,7 +367,7 @@ function finish(){
   const better=baseline?improvedFrom(result,baseline):false
   if(!invitation&&!replayingRun)records.record(route.id,result.score)
   audio.cue(complete?'success':'result')
-  const issues=result.breaks.map(b=>b.name+' '+b.reason+' at '+b.event.toLowerCase()+'. '+b.hint)
+  const issues=result.breaks.map(b=>b.name+' '+damageLabel(b.id,b.reason)+' at '+b.event.toLowerCase()+'. '+b.hint)
   const repair=!invitation&&!complete?findRescue(route,placements,result):null
   shareSavesAll=repair?.delivered===count
   if(invitation)shareable=rescueResponse(invitation,placements)
@@ -345,9 +379,9 @@ function finish(){
   ui.showResults({
     route:route.title,
     title:invitation?(better?'Rescue improved':'Same trouble, new attempt'):complete?'All '+count+' delivered':result.delivered+' of '+count+' delivered',
-    note:complete?'Not a scratch. Try another route or see if you can repeat it.':
+    note:complete?'Nothing broke. Try another route or see if you can repeat the delivery.':
       invitation?'Compare this delivery with the original load.':'Adjust the load and run the same road again.',
-    stats,detail:issues.slice(0,4),againLabel:invitation?'Reset rescue':complete?'Next route':'New load',primaryAgain:complete,canEdit:!invitation,canShare:!!shareable,shareLabel:invitation?'Share result':shareSavesAll?'Share one-move rescue':'Share one-move challenge',
+    stats,detail:issues,againLabel:invitation?'Reset rescue':complete?'Next route':'New load',primaryAgain:complete,canEdit:!invitation,canShare:!!shareable,shareLabel:invitation?'Share result':shareSavesAll?'Share one-move rescue':'Share one-move challenge',
   })
 }
 async function publishShare(kind:'share'|'copy'='share'){
@@ -369,6 +403,7 @@ function fallbackFrame(frame:RunFrame){
   ctx.fillStyle='#233b40';ctx.fillRect(0,0,w,h)
   const portrait=h>w
   const packing=screen==='load'
+  if(!packing){drawFallbackRide(ctx,route,frame,prefs.reducedMotion);return}
   const grid=Math.min(w*(packing&&!portrait?.46:.76)/route.board.columns,h*(packing&&portrait?.35:.54)/route.board.rows)
   const ox=w*(packing&&!portrait?.73:.5)-grid*route.board.columns*.5
   const oy=h*(packing&&portrait?.33:.68)
@@ -396,7 +431,7 @@ function paint(p:RunFrame,dt:number){
 }
 
 document.addEventListener('visibilitychange',()=>{
-  previous=0
+  previous=0;timeOwed=0
   if(document.hidden)stop()
   else if(screen==='ride')schedule()
   else if(screen==='load')queueLoadPaint()
@@ -417,6 +452,10 @@ window.addEventListener('keydown',()=>audio.unlock(),{capture:true,passive:true}
 Object.defineProperty(window,'__lastBump',{get:()=>({
   screen,route:route.id,elapsed,paused,placements:placements.map(p=>({...p})),
   render:visual?.stats()??null,renderer:visual?'three':visualUnavailable?'compatibility':'not loaded',
+  impact:result&&screen==='ride'?{front:lastFront,rear:lastRear,losses:lastBreak,
+    cart:sampleRun(result,elapsed).cart,
+    damaged:result.breaks.filter(b=>b.time<=elapsed+1e-8).map(({id,time,reason})=>({id,time,reason}))
+  }:null,
   result:result&&screen==='result'?{score:result.score,delivered:result.delivered,breaks:result.breaks.length}:null,
   rideFor:screen==='ride'?(performance.now()-launchedAt)/1000:undefined,
 })})

@@ -127,3 +127,11 @@ it('round-trips version-two UTC date ids and rejects impossible or contradictory
   expect(()=>challengeURL('https://example.test/cart/',{...base,scenarioId:'daily2-2026-02-29'})).toThrow()
   expect(()=>challengeURL('https://example.test/cart/',{...base,date:'2026-12-15'})).toThrow()
 })
+
+it('binds v3 daily rescue tokens to the exact UTC date, including leap years',()=>{
+  const valid={scenarioId:'daily3-2028-02-29',placements:[{id:'apples',x:4,y:0,turn:0 as const}]}
+  expect(readChallengeURL(challengeURL('https://example.test/cart/',valid))).toEqual({status:'valid',challenge:valid})
+  for(const bad of [{...valid,scenarioId:'daily3-2027-02-29'},{...valid,scenarioId:'daily3-wrong'},{...valid,date:'2028-03-01'}]){
+    expect(()=>challengeURL('https://example.test/cart/',bad)).toThrow()
+  }
+})

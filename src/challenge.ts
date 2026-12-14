@@ -22,7 +22,7 @@ const cleanDate=(v:unknown):v is string=>{
   return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===v
 }
 const validScenarioDate=(id:string,date?:string)=>id==='daily'?cleanDate(date):
-  !/^daily2?-/.test(id)||(cleanDate(id.slice(id.indexOf('-')+1))&&(date===undefined||date===id.slice(id.indexOf('-')+1)))
+  !/^daily[23]?-/.test(id)||(cleanDate(id.slice(id.indexOf('-')+1))&&(date===undefined||date===id.slice(id.indexOf('-')+1)))
 const equal=(a:ChallengePlacement,b:ChallengePlacement)=>a.id===b.id&&a.x===b.x&&a.y===b.y&&a.turn===b.turn
 const validPlacement=(p:unknown):p is ChallengePlacement=>{
   if(!p||typeof p!=='object')return false

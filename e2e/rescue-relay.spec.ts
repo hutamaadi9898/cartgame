@@ -4,10 +4,12 @@ import {createServer} from 'node:http'
 import {extname,resolve,sep} from 'node:path'
 import {expect,test,type BrowserContext,type Page} from '@playwright/test'
 import {challengeURL,readChallengeURL,type RescueChallenge} from '../src/challenge'
+import {evaluate,getScenario} from '../src/engine'
 
 // Captured from the original release. Regenerating with today's encoder could hide a migration break.
 const v1='1.WyJvcmNoYXJkIixudWxsLFtbImFwcGxlcyIsNSwwLDBdLFsiZWdncyIsNSwxLDBdLFsibWlsayIsNywxLDBdLFsidG9vbGJveCIsMiwwLDBdLFsiY3JvY2siLDgsMCwwXSxbImZsb3dlcnMiLDUsMiwwXV1d.ab5e9888'
-const failed:RescueChallenge={scenarioId:'orchard-v2',placements:[
+const v2='1.WyJvcmNoYXJkLXYyIixudWxsLFtbImFwcGxlcyIsNSwwLDBdLFsiZWdncyIsNSwxLDBdLFsibWlsayIsNywxLDBdLFsidG9vbGJveCIsMiwwLDBdLFsiY3JvY2siLDgsMCwwXSxbImZsb3dlcnMiLDUsMiwwXV1d.e0910d0b'
+const failed:RescueChallenge={scenarioId:'orchard-v3',placements:[
   {id:'apples',x:5,y:0,turn:0}, {id:'eggs',x:5,y:1,turn:0}, {id:'milk',x:7,y:1,turn:0},
   {id:'toolbox',x:2,y:0,turn:0}, {id:'crock',x:8,y:0,turn:0}, {id:'flowers',x:5,y:2,turn:0},
 ]}
@@ -58,7 +60,7 @@ test('played failure relays to a clean touch browser; only one cargo moves and a
   await expect(page.locator('input[name=route]:checked')).toHaveValue(failed.scenarioId)
   await button(page,'play').click()
   await expect(button(page,'load-panel')).toBeVisible({timeout:30000})
-  expect((await state(page)).route).toBe(failed.scenarioId)
+  expect(await state(page)).toMatchObject({route:failed.scenarioId,renderer:'three'})
   for(const [i,p] of failed.placements.entries()){
     await cargo(page,p.id).click()
     // Pointers aim at the center, links store the left edge. Aim above the preview itself.
@@ -72,7 +74,7 @@ test('played failure relays to a clean touch browser; only one cargo moves and a
   await expect(button(page,'results-screen')).toBeVisible({timeout:65000})
   expect(Date.now()-standingStart).toBeGreaterThanOrEqual(20000)
   await expect(button(page,'result-stats')).toContainText(/5\s*(?:\/|of)\s*6/i)
-  await expect(button(page,'result-stats')).toContainText('694')
+  await expect(button(page,'result-stats')).toContainText('687')
   const share=button(page,'share-rescue'),copy=button(page,'copy-rescue')
   await share.click()
   await expect.poll(async()=>(await relay(page)).offers.length).toBe(1)
@@ -118,7 +120,7 @@ test('played failure relays to a clean touch browser; only one cargo moves and a
   }finally{await recipient.close()}
 })
 
-test('a v1 rescue still scores 853 without WebGL, storage or native sharing, then exits to v2',async({page})=>{
+test('a v1 rescue still scores 853 without WebGL, storage or native sharing, then exits to v3',async({page})=>{
   const errors:string[]=[]
   page.on('pageerror',err=>errors.push(err.message))
   await page.addInitScript(withoutWebGL)
@@ -146,12 +148,41 @@ test('a v1 rescue still scores 853 without WebGL, storage or native sharing, the
   expect(errors).toEqual([])
 })
 
+test('a frozen v2 invitation preserves its 694 original score and 848 one-step repair',async({page})=>{
+  await page.addInitScript(withoutWebGL)
+  await enterRescue(page,'/?rescue='+v2)
+  const original=await state(page)
+  expect(original).toMatchObject({route:'orchard-v2',placements:failed.placements})
+  // The report shows the original delivery count, but not its score; evaluate the exact board read from the browser.
+  expect(evaluate(getScenario(original.route)!,original.placements)).toMatchObject({delivered:5,score:694})
+  await cargo(page,done.id).click()
+  await column(page,done.x).click()
+  await button(page,'ride').click()
+  await page.getByRole('button',{name:'Skip to results'}).click()
+  for(const value of ['6/6','848','5/6'])await expect(button(page,'result-stats')).toContainText(value)
+  await button(page,'result-menu').click()
+  await expect(page.locator('input[name=route]:checked')).toHaveValue(failed.scenarioId)
+})
+
+test('valid checksums cannot smuggle a nonexistent or conflicting daily3 date into the picker',async({page})=>{
+  // Generated with the permissive 0.2 encoder; deliberately valid CRCs, malformed dates.
+  for(const code of [
+    '1.WyJkYWlseTMtMjAyNi0wMi0yOSIsbnVsbCxbWyJhcHBsZXMiLDUsMCwwXSxbImVnZ3MiLDUsMSwwXSxbIm1pbGsiLDcsMSwwXSxbInRvb2xib3giLDIsMCwwXSxbImNyb2NrIiw4LDAsMF0sWyJmbG93ZXJzIiw1LDIsMF1dXQ.24ac4b35',
+    '1.WyJkYWlseTMtMjAyNi0xMi0xMiIsIjIwMjYtMTItMTMiLFtbImFwcGxlcyIsNSwwLDBdLFsiZWdncyIsNSwxLDBdLFsibWlsayIsNywxLDBdLFsidG9vbGJveCIsMiwwLDBdLFsiY3JvY2siLDgsMCwwXSxbImZsb3dlcnMiLDUsMiwwXV1d.a7b20efc',
+  ]){
+    await page.goto('/?rescue='+code)
+    expect(readChallengeURL(page.url())).toEqual({status:'invalid'})
+    await expect(button(page,'menu-status')).toHaveText(/rescue link/i)
+    await expect(button(page,'play')).toBeEnabled()
+  }
+})
+
 test.describe('UTC daily routes',()=>{
   test.use({timezoneId:'Asia/Jakarta'})
-  test('the menu uses UTC, and both generations of dated links replay their own road after midnight',async({page,baseURL})=>{
-    // This case tests routing, not rendering. Avoid allocating four software GL contexts.
+  test('the menu uses UTC, and all three generations of dated links replay their own road after midnight',async({page,baseURL})=>{
+    // This case tests routing, not rendering. Avoid allocating multiple software GL contexts.
     await page.addInitScript(withoutWebGL)
-    const day='2026-12-12',modern='daily2-'+day,legacy='daily-'+day
+    const day='2026-12-12',modern='daily3-'+day,previous='daily2-'+day,legacy='daily-'+day
     // Locally it is already the 13th. The route picker must still offer the 12th.
     await page.clock.setFixedTime(new Date(day+'T23:59:00Z'))
     await page.goto('/')
@@ -168,14 +199,18 @@ test.describe('UTC daily routes',()=>{
     expect((await state(page)).route).toBe(modern)
     await button(page,'pause-menu').click()
     await button(page,'route-summary').click()
-    await expect(daily).toHaveValue('daily2-2026-12-13')
+    await expect(daily).toHaveValue('daily3-2026-12-13')
 
-    // The same six pieces fit both roads on this date, but their physics differ.
-    for(const [scenarioId,expectedRoute,score] of [[modern,modern,'846'],[legacy,legacy,'853'],['daily',legacy,'853']]){
+    // Same six pieces fit each road on this date; the stacked board distinguishes all three physics revisions.
+    for(const [scenarioId,expectedRoute,baseline,score] of [
+      [modern,modern,684,'846'],[previous,previous,692,'846'],[legacy,legacy,699,'853'],['daily',legacy,699,'853'],
+    ] as const){
       const date=scenarioId==='daily'?day:undefined
       await page.goto(challengeURL(baseURL!,{...failed,scenarioId,date,attempt:done}))
       await expect(button(page,'ride')).toBeEnabled({timeout:30000})
-      expect((await state(page)).route).toBe(expectedRoute)
+      const played=await state(page)
+      expect(played.route).toBe(expectedRoute)
+      expect(evaluate(getScenario(played.route)!,failed.placements).score).toBe(baseline)
       await button(page,'ride').click()
       await page.getByRole('button',{name:'Skip to results'}).click()
       await expect(button(page,'result-stats')).toContainText(score)

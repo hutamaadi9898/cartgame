@@ -7,16 +7,18 @@ export type CargoSpec = Readonly<{
 export type RoadKind = 'bump' | 'pothole' | 'brake' | 'hill'
 export type RoadEvent = Readonly<{ id: string; label: string; time: number; kind: RoadKind; strength: number }>
 export type Scenario = Readonly<{
-  id: string; title: string; description: string; seed: number; duration: number; revision?: 2
+  id: string; title: string; description: string; seed: number; duration: number; revision?: 2 | 3
   board: Readonly<{ columns: number; rows: number }>
   cargo: readonly CargoSpec[]; road: readonly RoadEvent[]
 }>
 export type CargoPose = Readonly<{
   id: string; x: number; y: number; turn: Turn; tilt: number
   broken: boolean; fallen: boolean; stress: number
+  homeX?: number; homeY?: number; brokenAt?: number; breakReason?: BreakReason
+  fallAt?: number; groundAt?: number; groundX?: number
 }>
 export type RunFrame = Readonly<{
-  t: number; cart: Readonly<{ distance: number; y: number; tilt: number; shove: number }>
+  t: number; cart: Readonly<{ distance: number; y: number; tilt: number; shove: number; frontY?: number; rearY?: number }>
   cargo: readonly CargoPose[]
 }>
 export type BreakReason = 'slid off' | 'tipped' | 'crushed' | 'shattered'
@@ -85,12 +87,17 @@ function routeV2(base: Scenario, description: string, strengths: readonly number
   return Object.freeze({ ...base, id: base.id + '-v2', revision: 2, description,
     cargo: Object.freeze(cargo), road: Object.freeze(road) })
 }
-export const SCENARIOS: readonly Scenario[] = Object.freeze([
+const ROUTES_V2: readonly Scenario[] = Object.freeze([
   routeV2(ORIGINALS[0], 'Keep weight off the eggs.', [.82, 1.09, .94, 1.29]),
   routeV2(ORIGINALS[1], 'Hard stop. Brace the front edge.', [.94, 1.12, 1.43, 1.44]),
   routeV2(ORIGINALS[2], 'Steep turns. Build low and wide.', [1.30, 1.27, 1.43, 1.12, 1.35],
     [jars, lantern, tools, rope, flowers, clock])
 ])
+
+// Keep exact v2 physics on published rescue links. Version three adds force
+// transmitted through stacks; the authored manifests and checkpoints stay put.
+export const SCENARIOS: readonly Scenario[] = Object.freeze(ROUTES_V2.map(route =>
+  Object.freeze({ ...route, id: route.id.replace(/-v2$/, '-v3'), revision: 3 as const })))
 
 function utcKey(value: string | Date): string | null {
   if (typeof value === 'string' && !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null
@@ -104,8 +111,11 @@ function hash(value: string): number {
   for (const c of value) h = Math.imul(h ^ c.charCodeAt(0), 16777619)
   return h >>> 0
 }
-function dailyFor(day: string, original: boolean): Scenario {
-  const pool = original ? ORIGINALS : SCENARIOS
+function dailyFor(day: string, revision: 1 | 2 | 3): Scenario {
+  const original = revision === 1
+  const pool = original ? ORIGINALS : revision === 2 ? ROUTES_V2 : SCENARIOS
+  // Keep the v2 route seed for v3. The same UTC day is the same road, with a
+  // different scoring revision, even if two clients update at different times.
   const seed = hash((original ? 'last-bump-v1:' : 'last-bump-v2:') + day), base = pool[seed % pool.length]
   const rotate = (seed >>> 6) % base.cargo.length
   const cargo = [...base.cargo.slice(rotate), ...base.cargo.slice(0, rotate)]
@@ -118,26 +128,26 @@ function dailyFor(day: string, original: boolean): Scenario {
     const strength = e.strength * (1 + variation * (original ? .010 : .006))
     return event(e.id, e.label, base.road[i].time, e.kind, Math.round(strength * 1000) / 1000)
   })
-  const route = make((original ? 'daily-' : 'daily2-') + day, 'Daily Delivery',
+  const route = make((original ? 'daily-' : 'daily' + revision + '-') + day, 'Daily Delivery',
     base.title + ' · ' + day + ' UTC', seed, base.duration, cargo, road)
-  return original ? route : Object.freeze({ ...route, revision: 2 })
+  return revision === 1 ? route : Object.freeze({ ...route, revision })
 }
 export function dailyScenario(date: string | Date = new Date()): Scenario {
   const day = utcKey(date)
   if (!day) throw new RangeError('Use a valid UTC date (YYYY-MM-DD).')
-  return dailyFor(day, false)
+  return dailyFor(day, 3)
 }
 export function getScenario(id: string, date?: string | Date): Scenario | undefined {
   if (id === 'daily') {
     const day = utcKey(date ?? new Date())
-    return day ? dailyFor(day, true) : undefined
+    return day ? dailyFor(day, 1) : undefined
   }
-  if (id.startsWith('daily-') || id.startsWith('daily2-')) {
+  if (/^daily[23]?-/.test(id)) {
     const day = utcKey(id.slice(id.indexOf('-') + 1))
     if (!day || (date !== undefined && utcKey(date) !== day)) return undefined
-    return dailyFor(day, id.startsWith('daily-'))
+    return dailyFor(day, id.startsWith('daily3-') ? 3 : id.startsWith('daily2-') ? 2 : 1)
   }
-  return SCENARIOS.find(s => s.id === id) ?? ORIGINALS.find(s => s.id === id)
+  return SCENARIOS.find(s => s.id === id) ?? ROUTES_V2.find(s => s.id === id) ?? ORIGINALS.find(s => s.id === id)
 }
 
 type Geometry = { cells: readonly Cell[]; feet: readonly Cell[]; width: number; height: number; center: number }
@@ -236,7 +246,7 @@ export function suggestPlacement(s: Scenario, placements: readonly Placement[], 
     .filter((p): p is Placement => !!p)
   // A suggested column is not a solver. Keep the chosen orientation on v2
   // rather than silently rotating the next item onto a free patch of bed.
-  return choices.sort((a, b) => (s.revision === 2 ? a.turn - b.turn || a.y - b.y : a.y - b.y || a.turn - b.turn) ||
+  return choices.sort((a, b) => (s.revision ? a.turn - b.turn || a.y - b.y : a.y - b.y || a.turn - b.turn) ||
     Math.abs(a.x - (s.board.columns - 1) / 2) - Math.abs(b.x - (s.board.columns - 1) / 2) || a.x - b.x)[0] ?? null
 }
 
@@ -283,12 +293,37 @@ function weightAbove(part: Placed, active: Map<string, Placed>) {
   }, 0)
 }
 
+// Downward impact load, in gameplay mass units. A direct contact carries the
+// full load; compliance attenuates the impulse by half at each extra layer.
+// Deck contact absorbs its share. Interlocked shapes must not return force to
+// an item on the same path. Enumerate in a stable order even on shared links.
+function transmittedLoads(active: Map<string, Placed>): Map<Placed, number> {
+  const parts = [...new Set(active.values())].sort((a, b) => a.spec.id < b.spec.id ? -1 : 1)
+  const graph = new Map(parts.map(part => [part, supports(part, active)]))
+  const loads = new Map<Placed, number>()
+  const path = new Set<Placed>()
+  function transmit(part: Placed, impulse: number) {
+    const feet = graph.get(part)!
+    if (!feet.length) return
+    path.add(part)
+    const share = impulse / feet.length
+    for (const { part: support } of feet) {
+      if (!support || path.has(support)) continue
+      loads.set(support, (loads.get(support) ?? 0) + share)
+      transmit(support, share * .5)
+    }
+    path.delete(part)
+  }
+  for (const part of parts) transmit(part, part.spec.mass)
+  return loads
+}
+
 /** One risk on the current board, never an auto-solve or a promise of success. */
 export function packingWarning(s: Scenario, placements: readonly Placement[]): string {
   const layout = layoutOf(s, placements)
   if (!layout) return ''
   const { cells, items } = layout
-  if (s.revision !== 2) {
+  if (!s.revision) {
     for (const part of items) {
       if (part.spec.mass < 2.2) continue
       for (const foot of supports(part, cells)) {
@@ -298,6 +333,17 @@ export function packingWarning(s: Scenario, placements: readonly Placement[]): s
     }
     return ''
   }
+  if (s.revision === 3 && items.length === s.cargo.length) {
+    // Only forecast this load, never search alternatives or reveal a score.
+    // The order of taps must not decide which vulnerable support gets flagged.
+    const loss = impacts(s, layout, false).summary.breaks[0]
+    if (!loss) return ''
+    const part = items.find(p => p.spec.id === loss.id)!
+    if (loss.reason === 'slid off') return loss.name + ' may slide. Brace it or move it inward.'
+    if ((transmittedLoads(cells).get(part) ?? 0) > 0) return 'Take weight off ' + loss.name + '.'
+    if (loss.reason === 'tipped') return loss.name + ' may tip. Give it a wider base.'
+    return 'Check the support under ' + loss.name + '.'
+  }
   const footing = items.map(part => ({ part, coverage: supports(part, cells).length / part.shape.feet.length }))
   for (const road of s.road) {
     const horizontal = terrain[road.kind][1] * road.strength
@@ -306,8 +352,12 @@ export function packingWarning(s: Scenario, placements: readonly Placement[]): s
         return road.label + ': move ' + part.spec.name + ' inward.'
     }
   }
-  for (const part of items) {
-    if (weightAbove(part, cells) > part.spec.mass * 1.5)
+  const loads = s.revision === 3 ? transmittedLoads(cells) : undefined
+  const demand = (part: Placed) => (loads ? loads.get(part) ?? 0 : weightAbove(part, cells)) / part.spec.mass
+  const supportsByRisk = loads ? [...items].sort((a, b) =>
+    demand(b) / b.spec.durability - demand(a) / a.spec.durability) : items
+  for (const part of supportsByRisk) {
+    if (demand(part) > 1.5)
       return 'Crush risk. Take weight off ' + part.spec.name + '.'
   }
   for (const { part, coverage } of footing) {
@@ -319,8 +369,8 @@ export function packingWarning(s: Scenario, placements: readonly Placement[]): s
 }
 
 type Body = { part: Placed; damage: number; broken: boolean; fallen: boolean; fallAt: number; direction: number }
-type Reaction = { time: number; dx: number; dy: number; spin: number }
-type BodyTrack = Body & { history: { time: number; damage: number; broken: boolean }[]; reactions: Reaction[] }
+type Reaction = { time: number; dx: number; dy: number; spin: number; brake: boolean }
+type BodyTrack = Body & { brokenAt?: number; breakReason?: BreakReason; history: { time: number; damage: number; broken: boolean }[]; reactions: Reaction[] }
 type RunModel = { summary: RunSummary; tracks: BodyTrack[] }
 
 function impacts(s: Scenario, layout: Layout, record: boolean): RunModel {
@@ -335,12 +385,14 @@ function impacts(s: Scenario, layout: Layout, record: boolean): RunModel {
     for (const b of bodies) if (b.fallen) {
       for (const c of b.part.shape.cells) active.delete(key(b.part.placement.x + c.x, b.part.placement.y + c.y))
     }
+    const loads = s.revision === 3 ? transmittedLoads(active) : undefined
     const [verticalBase, horizontalBase] = terrain[road.kind]
     const vertical = verticalBase * road.strength, horizontal = horizontalBase * road.strength
     const direction = Math.sign(horizontal), force = Math.abs(horizontal)
     const breakCargo = (b: BodyTrack, reason: BreakReason, hint = hints[reason]) => {
       if (b.broken) return
       b.broken = true
+      if (record) { b.brokenAt = road.time; b.breakReason = reason }
       const { id, name } = b.part.spec
       breaks.push(Object.freeze({ id, name, event: road.label, eventId: road.id, label: road.label,
         kind: road.kind, time: road.time, reason, hint }))
@@ -359,14 +411,14 @@ function impacts(s: Scenario, layout: Layout, record: boolean): RunModel {
       const eccentric = clamp((p.x + shape.center - supportCenter) * direction, -.6, 1.6)
       const orientedHeight = shape.height / shape.width
       const { slide, sideContact, braced, exposed, slips } = lateral(b.part, active, s.board.columns, coverage, horizontal)
-      const load = weightAbove(b.part, active)
+      const load = loads ? loads.get(b.part) ?? 0 : weightAbove(b.part, active)
       const height = p.y + (shape.height - 1) * .25
       const leverage = (.13 + .24 * orientedHeight + .13 * p.y + .56 * (1 - coverage) + .35 * eccentric)
       // In v2 a concentrated load can crush a lightweight item well before the
       // final bump. A tall stack needs a high brace under abrupt braking.
-      const pressure = s.revision === 2 ? 1 + clamp((load / spec.mass - 1) * .38, 0, .95) : 1
+      const pressure = s.revision ? 1 + clamp((load / spec.mass - 1) * .38, 0, .95) : 1
       const crush = vertical * load * (.17 + (spec.mass < 1 ? .06 : 0)) * pressure
-      const hardTurn = s.revision === 2 && force > 1.28 && !braced
+      const hardTurn = !!s.revision && force > 1.28 && !braced
       const leverageGain = hardTurn ? 1 + Math.max(0, orientedHeight - 1) * .48 + Math.max(0, p.y - 1) * .20 : 1
       const tip = force * Math.max(.05, leverage) * (sideContact ? (hardTurn ? .86 : .56) : 1) * leverageGain
       const shake = vertical * (.22 + .10 * height + .18 * (1 - coverage) + (exposed ? .08 : .01))
@@ -375,9 +427,16 @@ function impacts(s: Scenario, layout: Layout, record: boolean): RunModel {
       const amount = crush * .85 + (tip + shake + slide * .13) * shockBudget * bedDamping
       const falls = !under.length || slips
       b.damage = Math.min(2 * spec.durability, b.damage + amount)
-      if (record) b.reactions.push({ time: road.time,
-        dx: direction * Math.min(.25, slide * .155), dy: Math.min(.26, vertical * (.08 + .04 * p.y + .07 * (1 - coverage))),
-        spin: -direction * Math.min(.28, tip * .21 + (1 - coverage) * .034) })
+      if (record) {
+        // The same support, weight and lateral calculations drive both the
+        // damage model and visible motion. Unsecured, lighter loads lift more.
+        const mobility = clamp(1 / Math.sqrt(.53 + .50 * spec.mass + .19 * load), .48, 1.15)
+        const liftGain = 1 + .14 * p.y + .32 * (1 - coverage)
+        b.reactions.push({ time: road.time, brake: road.kind === 'brake',
+          dx: direction * Math.min(.38, (slide * .31 + (sideContact ? .008 : .05) * force) * mobility),
+          dy: Math.min(.62, vertical * .268 * mobility * liftGain),
+          spin: -direction * Math.min(.29, (tip * .20 + slide * .07 + .03 * vertical + .045 * (1 - coverage)) * mobility) })
+      }
       if (!b.broken && (b.damage >= spec.durability || falls)) {
         const reason: BreakReason = falls ? 'slid off' : crush > Math.max(tip, shake) ? 'crushed' :
           tip > shake * 1.15 ? 'tipped' : 'shattered'
@@ -387,7 +446,7 @@ function impacts(s: Scenario, layout: Layout, record: boolean): RunModel {
     }
     // Resolve support loss on this impact. Without this pass a piece can hang
     // in the air for seconds, or count as delivered over a missing base.
-    if (s.revision === 2 && bodies.some(b => b.fallAt === road.time)) {
+    if (s.revision && bodies.some(b => b.fallAt === road.time)) {
       for (const b of bodies) if (b.fallAt === road.time) {
         for (const c of b.part.shape.cells) active.delete(key(b.part.placement.x + c.x, b.part.placement.y + c.y))
       }
@@ -416,62 +475,175 @@ function checked(s: Scenario, placements: readonly Placement[]): Layout {
 export function evaluate(s: Scenario, placements: readonly Placement[]): RunSummary {
   return impacts(s, checked(s, placements), false).summary
 }
-function pulse(age: number, frequency: number, damping: number): number {
-  return age >= 0 && age < 1.25 ? Math.sin(age * frequency) * Math.exp(-age * damping) : 0
+// Contact coordinates are world metres. Authored event.time is when the
+// FRONT axle reaches the crest (or the bottom of a pothole), not when the
+// cart centre happens to pass the sign. Mesh placement and simulation share it.
+export const ROAD_SPEED = 4
+const cellMetres = (columns: number) => clamp(2.37 / columns, .25, .57)
+export const wheelOffset = (columns = BOARD.columns as number) => (columns * cellMetres(columns) + .11) * .35
+export const axleDelay = (columns = BOARD.columns as number) => 2 * wheelOffset(columns) / ROAD_SPEED
+export const roadDistance = (ev: Pick<RoadEvent, 'time'>, columns = BOARD.columns as number) =>
+  ev.time * ROAD_SPEED + wheelOffset(columns)
+
+type Profile = readonly (readonly [number, number])[]
+const profiles: Record<RoadKind, Profile> = {
+  bump: [[-.46, 0], [-.29, .045], [-.105, .118], [.105, .118], [.29, .045], [.46, 0]],
+  hill: [[-1.35, 0], [-.57, .086], [0, .17], [.85, 0]],
+  pothole: [[-.48, 0], [-.39, .025], [-.33, 0], [-.06, -.065], [.06, -.065], [.33, 0], [.39, .025], [.48, 0]],
+  brake: []
 }
-function frame(s: Scenario, tracks: BodyTrack[], t: number): RunFrame {
-  let y = 0, tilt = 0, shove = 0
-  for (const road of s.road) {
-    const age = t - road.time, [vertical, horizontal] = terrain[road.kind]
-    y += vertical * road.strength * .46 * pulse(age, 11, 3.8)
-    tilt -= (horizontal * .12 + vertical * .058) * road.strength * pulse(age, 7.8, 3.4)
-    shove += horizontal * road.strength * .28 * pulse(age, 9.4, 4.4)
+export function terrainHeight(kind: RoadKind, localX: number): number {
+  const points = profiles[kind]
+  if (!points.length || localX <= points[0][0] || localX >= points[points.length - 1][0]) return 0
+  for (let i = 1; i < points.length; ++i) {
+    const [x1, y1] = points[i]
+    if (localX <= x1) {
+      const [x0, y0] = points[i - 1]
+      return y0 + (y1 - y0) * (localX - x0) / (x1 - x0)
+    }
   }
+  return 0
+}
+
+// A fast tyre / load impulse with a weaker counter-swing. Never driven by
+// animation-frame deltas: seek, replay and a missed render get the same state.
+function pulse(age: number, frequency: number, damping: number): number {
+  return age > 0 && age < 1.25
+    ? 1.75 * Math.sin(age * frequency) * Math.exp(-age * damping) * Math.min(1, (1.25 - age) * 4)
+    : 0
+}
+function lift(age: number, height: number, cell: number): number {
+  if (age <= 0 || height <= 0) return 0
+  // The upward velocity is inferred from peak height. On landing retain only
+  // 32% of velocity; stop rather than oscillating below the deck.
+  const flight = 2 * Math.sqrt(2 * height * cell / 9.81)
+  const q = age / flight
+  if (q < 1) return height * 4 * q * (1 - q)
+  if (q >= 1.32) return 0
+  const bounce = (q - 1) / .32
+  return height * .32 ** 2 * 4 * bounce * (1 - bounce)
+}
+
+function frame(s: Scenario, tracks: BodyTrack[], seats: number[][], t: number): RunFrame {
+  const columns = s.board.columns, cell = cellMetres(columns), axle = wheelOffset(columns), delay = axleDelay(columns)
+  let frontY = 0, rearY = 0, heave = 0, pitch = 0, shove = 0
+  for (const road of s.road) {
+    const age = t - road.time
+    if (age < -.35 || age > 1.25 + delay) continue
+    const [vertical, horizontal] = terrain[road.kind]
+    frontY += terrainHeight(road.kind, age * ROAD_SPEED)
+    rearY += terrainHeight(road.kind, (age - delay) * ROAD_SPEED)
+    const front = pulse(age, 13.5, 6)
+    const rear = road.kind === 'brake' ? 0 : pulse(age - delay, 13.5, 6)
+    heave += .012 * vertical * road.strength * (front + rear)
+    pitch += road.strength * (.009 * vertical * (front - rear) - .018 * horizontal * (front + .36 * rear))
+    shove += horizontal * road.strength * (road.kind === 'brake' ? 1.4 : .30) * pulse(age, 8, 4.5)
+  }
+  const y = (frontY + rearY) / 2 + heave
+  const tilt = Math.asin(clamp((frontY - rearY) / (2 * axle), -1, 1)) + pitch
   const cargo = tracks.map(b => {
-    const p = b.part.placement
+    const { placement: p, shape } = b.part
+    const home = { homeX: p.x, homeY: p.y }
     const fallAge = t - b.fallAt
     let dx = 0, dy = 0, spin = 0, broken = false, stress = 0
+    const side = 2 * (p.x + shape.center) / columns - 1
     for (const r of b.reactions) {
-      const age = t - r.time
-      dx += r.dx * pulse(age, 8, 3.4)
-      dy += r.dy * Math.abs(pulse(age, 11, 4.1))
-      spin += r.spin * pulse(age, 9, 3.45)
+      const start = t - r.time
+      if (start < 0 || start > delay + 1.25) continue
+      // The nearest axle lifts its end most. Braking transfers load forward
+      // once; there is no second, imaginary stop when the rear crosses a line.
+      const impacts = r.brake ? 1 : 2
+      for (let i = 0; i < impacts; ++i) {
+        const age = start - i * delay
+        if (age < 0) continue
+        const gain = r.brake ? 1 : i === 0 ? .92 + .42 * side : .81 - .42 * side
+        dx += r.dx * gain * pulse(age, 8.2, 4.5)
+        dy += lift(age, r.dy * gain, cell)
+        spin += r.spin * gain * pulse(age, 9.5, 4.5)
+      }
     }
     for (const h of b.history) {
       if (h.time > t) break
       broken = h.broken
       stress = clamp(h.damage / b.part.spec.durability, 0, 1)
     }
-    const fallen = fallAge >= 0
-    if (fallen) {
-      const age = Math.min(1.3, fallAge)
-      dx += b.direction * (2.6 * age + .4 * age * age)
-      dy += .5 * age - 4.6 * age * age
-      spin -= b.direction * Math.min(2.8, age * 2.2)
+    const damage = broken ? { brokenAt: b.brokenAt, breakReason: b.breakReason } : {}
+    if (fallAge >= 0) {
+      // Slide to the edge, fly under gravity, then lose speed on the asphalt.
+      // A spilled object must not continue to travel attached to the trolley.
+      const release = .15, drop = .49 + p.y * cell, flight = Math.sqrt(2 * drop / 9.81)
+      const groundAt = b.fallAt + release + flight, after = Math.max(0, t - groundAt)
+      const slide = clamp(fallAge / release, 0, 1), air = clamp((fallAge - release) / flight, 0, 1)
+      const edge = (columns * cell + .11) * .5 + .05 + shape.width * cell / 2
+      const initial = (p.x + shape.width / 2 - columns / 2) * cell
+      const out = b.direction * edge
+      const groundX = groundAt * ROAD_SPEED + out + b.direction * .7 * flight
+      const drift = Math.min(.47, after)
+      const relX = after > 0
+        ? groundX + (ROAD_SPEED + b.direction * .7) * drift * (1 - drift / .94) - t * ROAD_SPEED
+        : initial + (out - initial) * slide + b.direction * .7 * air * flight
+      dx = (relX - initial) / cell
+      spin = -b.direction * Math.PI / 2 * air
+      const halfHeight = (shape.width * Math.abs(Math.sin(spin)) + shape.height * Math.abs(Math.cos(spin))) / 2
+      dy = -drop * air * air / cell + (halfHeight - shape.height / 2) * air + lift(after, .105, cell)
+      return { id: p.id, x: p.x + dx, y: p.y + dy, turn: p.turn, tilt: spin,
+        broken, fallen: true, stress, ...home, ...damage, fallAt: b.fallAt, groundAt, groundX }
     }
-    return Object.freeze({ id: p.id, x: p.x + dx, y: p.y + dy, turn: p.turn, tilt: spin, broken, fallen, stress })
+    // Rotate about the resting edge rather than through the floor.
+    dy += Math.max(0, (shape.width * Math.abs(Math.sin(spin)) + shape.height * (Math.cos(spin) - 1)) / 2)
+    return { id: p.id, x: p.x + dx, y: p.y + dy, turn: p.turn, tilt: spin, broken, fallen: false, stress, ...home, ...damage }
   })
-  return Object.freeze({ t, cart: Object.freeze({ distance: t * 4, y, tilt, shove }), cargo: Object.freeze(cargo) })
+  // Base-to-top contact projection. A light item can lift off, but cannot sink
+  // into a bouncing support. At most six rounds, usually one, including bridges.
+  for (let n = 0; n < cargo.length; ++n) {
+    let changed = false
+    for (let i = 0; i < cargo.length; ++i) {
+      if (cargo[i].fallen) continue
+      for (const below of seats[i]) {
+        if (cargo[below].fallen) continue
+        const gap = cargo[i].homeY - cargo[below].homeY
+        const floor = cargo[below].y + gap
+        if (cargo[i].y + 1e-7 < floor) { cargo[i].y = floor; changed = true }
+      }
+    }
+    if (!changed) break
+  }
+  for (const pose of cargo) Object.freeze(pose)
+  return Object.freeze({ t, cart: Object.freeze({ distance: t * ROAD_SPEED, y, tilt, shove, frontY, rearY }),
+    cargo: Object.freeze(cargo) })
 }
 export function simulate(s: Scenario, placements: readonly Placement[]): RunResult {
-  const { summary, tracks } = impacts(s, checked(s, placements), true)
+  const layout = checked(s, placements)
+  const { summary, tracks } = impacts(s, layout, true)
+  const seats = tracks.map(b => [...new Set(supports(b.part, layout.cells)
+    .map(foot => tracks.findIndex(other => other.part === foot.part)).filter(i => i >= 0))])
   const ticksPerFrame = FIXED_HZ / FRAME_HZ
   const ticks = Math.round(s.duration * FIXED_HZ)
-  const timeline = Array.from({ length: ticks / ticksPerFrame + 1 }, (_, n) => frame(s, tracks, n * ticksPerFrame / FIXED_HZ))
+  const timeline = Array.from({ length: ticks / ticksPerFrame + 1 }, (_, n) => frame(s, tracks, seats, n * ticksPerFrame / FIXED_HZ))
   return Object.freeze({ ...summary, scenarioId: s.id, placements: Object.freeze(tracks.map(b => Object.freeze({ ...b.part.placement }))),
     timeline: Object.freeze(timeline) })
 }
 export function sampleRun(run: RunResult, time: number): RunFrame {
   const t = clamp(Number.isFinite(time) ? time : 0, 0, run.duration)
-  const whole = t * FRAME_HZ, i = Math.min(run.timeline.length - 1, Math.floor(whole + 1e-9))
+  const whole = t * FRAME_HZ, tick = Math.min(run.timeline.length - 1, Math.floor(whole + 1e-9))
+  // Rounding may select the following tick a few ulps before contact.
+  const i = tick > 0 && run.timeline[tick].t > t ? tick - 1 : tick
   const a = run.timeline[i], b = run.timeline[i + 1] ?? a, q = whole - i
   if (a === b || q <= 0) return a
   const lerp = (x: number, y: number) => x + (y - x) * q
   const cart = { distance: lerp(a.cart.distance, b.cart.distance), y: lerp(a.cart.y, b.cart.y),
-    tilt: lerp(a.cart.tilt, b.cart.tilt), shove: lerp(a.cart.shove, b.cart.shove) }
+    tilt: lerp(a.cart.tilt, b.cart.tilt), shove: lerp(a.cart.shove, b.cart.shove),
+    frontY: lerp(a.cart.frontY ?? 0, b.cart.frontY ?? 0), rearY: lerp(a.cart.rearY ?? 0, b.cart.rearY ?? 0) }
   return { t, cart, cargo: a.cargo.map((from, n) => {
     const to = b.cargo[n]
-    return { ...from, x: lerp(from.x, to.x), y: lerp(from.y, to.y), tilt: lerp(from.tilt, to.tilt) }
+    // Damage and departure are discrete, not interpolated. Between replay
+    // ticks, activate them at the authored contact, never before or one tick late.
+    const broke = !from.broken && to.brokenAt !== undefined && to.brokenAt <= t
+    const fell = !from.fallen && to.fallAt !== undefined && to.fallAt <= t
+    const state = fell ? to : broke
+      ? { ...from, broken: true, brokenAt: to.brokenAt, breakReason: to.breakReason, stress: to.stress }
+      : from
+    return { ...state, x: lerp(from.x, to.x), y: lerp(from.y, to.y), tilt: lerp(from.tilt, to.tilt) }
   }) }
 }
 export function findRescue(s: Scenario, placements: readonly Placement[], reference?: RunSummary): Rescue | null {

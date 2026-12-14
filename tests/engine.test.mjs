@@ -15,7 +15,7 @@ function suggested(scenario) {
 
 test('UTC daily is independent of local date and is immutable and reproducible from its exact ID', () => {
   const daily = dailyScenario(new Date('2026-12-15T00:30:00+07:00'))
-  assert.equal(daily.id, 'daily2-2026-12-14')
+  assert.equal(daily.id, 'daily3-2026-12-14')
   assert.deepEqual(daily, getScenario(daily.id))
   assert.deepEqual(getScenario('daily-2026-12-14'), getScenario('daily', '2026-12-14'))
   assert.notEqual(daily.seed, getScenario('daily-2026-12-14').seed)
@@ -143,7 +143,7 @@ test('v2 repeated Place is not a solve: each route warns of a different early lo
     ['harbor-v2', 4, 567, 'lantern', 'bollard', 12.4, /Glass Lantern/],
     ['switchback-v2', 3, 432, 'flowers', 'grade', 4.3, /Flower Box/]
   ]
-  for (const [i, s] of SCENARIOS.entries()) {
+  for (const [i, s] of ['orchard-v2', 'harbor-v2', 'switchback-v2'].map(id => getScenario(id)).entries()) {
     // Use the actual controller order: first the heaviest piece, then tray order.
     const heaviest = [...s.cargo].sort((a, b) => b.mass - a.mass)[0]
     const p = suggested({ ...s, cargo: [heaviest, ...s.cargo.filter(c => c !== heaviest)] })
@@ -166,7 +166,7 @@ test('v2 repeated Place is not a solve: each route warns of a different early lo
 
 test('each v2 route has a stable clear, a deliberate top-heavy failure and an exact one-move rescue', () => {
   const mistakes = [['crock', 7], ['rope', 6], ['rope', 5]]
-  for (const [i, s] of SCENARIOS.entries()) {
+  for (const [i, s] of ['orchard-v2', 'harbor-v2', 'switchback-v2'].map(id => getScenario(id)).entries()) {
     const solved = load(s, solutions[i])
     assert.equal(packingWarning(s, solved), '')
     const clear = evaluate(s, solved)
@@ -205,4 +205,82 @@ test('a leap year of daily routes varies the hazard order and keeps a legal six-
     assert.equal(s.road.at(-1).id, 'last-bump')
   }
   assert.equal(schedules.size, 6)
+})
+
+test('v3 sends a top load through the intervening crate, while published v2 keeps its original stress', () => {
+  const trial = (revision, column) => {
+    const s = getScenario('orchard-v' + revision)
+    const p = load(s, [['eggs', 0], ['apples', 0], ['toolbox', column], ['crock', 6], ['milk', 8], ['flowers', 8]])
+    const run = simulate(s, p)
+    assert.deepEqual(evaluate(s, p), evaluate(s, p.reverse()))
+    return [sampleRun(run, 4).cargo.find(c => c.id === 'eggs').stress, run.breaks.find(b => b.id === 'eggs').time]
+  }
+  const flat = trial(2, 3)
+  assert.deepEqual(trial(2, 0), flat)
+  assert.deepEqual(trial(3, 3), flat)
+  assert.equal(flat[1], 18.5)
+  const stacked = trial(3, 0)
+  assert.ok(stacked[0] > 2 * flat[0])
+  assert.equal(stacked[1], 8)
+})
+
+test('a two-foot bridge shares impact equally, without amplifying the stack on each support', () => {
+  const s = SCENARIOS[0]
+  const block = (id, mass, cells = [{x:0, y:0}]) => ({ ...s.cargo[0], id, mass, cells })
+  const bridge = (revision, bridgeMass) => ({ ...s, revision, cargo: [
+    block('a', 1), block('b', 1), block('crate', bridgeMass, [{x:0, y:0}, {x:1, y:0}]), block('cap', 2)
+  ] })
+  const steps = [['a', 4], ['b', 5], ['crate', 4], ['cap', 5]]
+  const stress = scenario => sampleRun(simulate(scenario, load(scenario, steps)), 4).cargo.slice(0, 2).map(c => c.stress)
+  // v3 transmits .5 * 2 through the crate, then splits (1 + 1) / 2.
+  // v2 only values the crate itself: mass 2 is the equivalent direct load.
+  assert.deepEqual(stress(bridge(3, 1)), stress(bridge(2, 2)))
+  assert.ok(stress(bridge(3, 1))[0] > stress(bridge(2, 1))[0])
+})
+
+test('v3 interlocking support paths stop at repeat contacts and ignore input order', () => {
+  const base = SCENARIOS[0]
+  const s = { ...base, cargo: [
+    { ...base.cargo[0], id:'hook', cells:[{x:0,y:0},{x:1,y:2}] },
+    { ...base.cargo[1], id:'shelf', cells:[{x:0,y:0},{x:1,y:0}] }
+  ] }
+  const p = [{id:'hook',x:4,y:0,turn:0},{id:'shelf',x:4,y:1,turn:0}]
+  assert.ok(completeLayout(s, p))
+  const first = evaluate(s, p)
+  assert.ok(Number.isFinite(first.score))
+  assert.deepEqual(first, evaluate(s, [...p].reverse()))
+})
+
+test('each v3 route keeps a six-item clear and a recoverable failure with a specific warning', () => {
+  for (const [i, s] of SCENARIOS.entries()) {
+    assert.equal(s.revision, 3)
+    assert.ok(s.id.endsWith('-v3'))
+    const solved = load(s, solutions[i])
+    const clear = evaluate(s, solved)
+    assert.deepEqual([clear.delivered, clear.score], [6, [864, 878, 848][i]])
+    const [id, x] = [['crock', 7], ['rope', 6], ['rope', 5]][i]
+    const bad = solved.map(p => p.id === id ? dropPlacement(s, solved, id, x, 0) : p)
+    const result = evaluate(s, bad)
+    assert.deepEqual([result.delivered, result.score], [[4,562], [4,565], [3,415]][i])
+    assert.ok(packingWarning(s, bad).includes(result.breaks[0].name))
+    assert.equal(packingWarning(s, bad), packingWarning(s, [...bad].reverse()))
+    assert.equal(findRescue(s, bad).delivered, 6)
+  }
+})
+
+test('v3 directs attention to the egg carton, not the apple crate, in the published relay layout', () => {
+  const steps = [['apples',5],['eggs',5],['milk',7],['toolbox',2],['crock',8],['flowers',5]]
+  const s = SCENARIOS[0], risk = load(s, steps)
+  assert.deepEqual([evaluate(s, risk).score, evaluate(s, risk).delivered], [687, 5])
+  assert.match(packingWarning(s, risk), /Egg Carton/)
+  const rescued = load(s, [...steps.slice(0, -1), ['flowers', 0]])
+  assert.equal(packingWarning(s, rescued), '')
+  assert.equal(evaluate(s, rescued).score, 848)
+  for (const [id, score] of [['daily2-2026-12-12',692], ['daily3-2026-12-12',684]]) {
+    const scenario = getScenario(id)
+    assert.equal(evaluate(scenario, risk).score, score)
+    assert.equal(evaluate(scenario, rescued).score, 846)
+  }
+  assert.equal(getScenario('daily3-2026-02-29'), undefined)
+  assert.equal(getScenario('daily3-2026-12-12', '2026-12-11'), undefined)
 })

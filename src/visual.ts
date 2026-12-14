@@ -1,4 +1,6 @@
+import {createDepotDamage} from './depot-damage'
 import { coastBackdrop, laneWear } from './coast'
+import { roadDistance, terrainHeight, wheelOffset } from './engine'
 import * as T from 'three'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js'
@@ -17,9 +19,10 @@ export interface DepotScenario {
 export interface DepotCargoPose {
   id:string; x:number; y:number; turn:0|1|2|3; tilt:number
   broken:boolean; fallen:boolean; stress:number
+  brokenAt?:number;fallAt?:number;groundAt?:number;groundX?:number;homeX?:number;homeY?:number;breakReason?:string
 }
 export interface DepotFrame {
-  t:number; cart:{distance:number;y:number;tilt:number;shove:number}
+  t:number; cart:{distance:number;y:number;tilt:number;shove:number;frontY?:number;rearY?:number}
   cargo:readonly DepotCargoPose[]
 }
 export interface DepotViewOptions { quality?:'low'|'balanced'; reducedMotion?:boolean; deckTextureUrl?:string; roadTextureUrl?:string; warehouseTextureUrl?:string; cardboardTextureUrl?:string; foliageTextureUrl?:string; panoramaTextureUrl?:string; onVisualDirty?:()=>void }
@@ -54,6 +57,7 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
   renderer.toneMappingExposure=1.10
   renderer.shadowMap.type=T.PCFSoftShadowMap
   const scene=new T.Scene()
+  const damageFX=createDepotDamage(scene)
   scene.background=new T.Color(0xd6e2e6)
   scene.fog=new T.FogExp2(0xd9e1df,.025)
   const camera=new T.PerspectiveCamera(47,1,.06,100)
@@ -70,8 +74,12 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
   scene.add(hemi,sun,sun.target,fill)
   let route=new T.Group(),cart=new T.Group(),cargoRoot=new T.Group()
   scene.add(route,cart)
-  let wheels:T.Group[]=[]
-  let cargoNodes=new Map<string,{group:T.Group;w:number;h:number;spec:string;broken:T.Mesh}>()
+  // The tyres and fork sliders articulate separately from the loaded body.
+  // Each pair shares a pin. Axle coordinates are sampled in world units.
+  type Axle={x:number;pin:T.Group;forks:T.Group;tyres:T.Group}
+  let axles:Axle[]=[]
+  let pavement:{origin:number;kind:DepotRoadEvent['kind']}[]=[]
+  let cargoNodes=new Map<string,{group:T.Group;w:number;h:number;spec:string}>()
   let columnCount=6,rowCount=6,cell=.37,routeEnd=32
   let quality=options.quality??'balanced',reduced=!!options.reducedMotion
   let mode:'load'|'ride'='ride', ghost:T.InstancedMesh|undefined
@@ -211,7 +219,6 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
   const blue=standard(0x6b91a0,.25,.12),blueRing=standard(0x82a0aa,.32,.12)
   const milk=standard(0xd3dcd4,.31,.07),milkEdge=standard(0xbdc9c6,.39,.10)
   const pack=standard(0x344047,.73,.09),packRib=standard(0x485756,.76)
-  const damage=standard(0x693026,.95)
   const blackPaint=standard(0x252b29,.88)
   const redWood=standard(0xa84b35,.86)
   const paleWood=standard(0x9e7650,.93)
@@ -373,7 +380,7 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
   shadow.rotation.x=-PI/2;shadow.position.y=.012;shadow.renderOrder=2
   const wheelContactMat=new T.MeshBasicMaterial({map:shadowMap,transparent:true,depthWrite:false,toneMapped:false})
   const wheelContacts=new T.InstancedMesh(new T.PlaneGeometry(1,1),wheelContactMat,4)
-  wheelContacts.renderOrder=3
+  wheelContacts.renderOrder=3;wheelContacts.frustumCulled=false
   mats.add(wheelContactMat);bases.add(wheelContacts.geometry)
   scene.add(shadow,wheelContacts)
 
@@ -447,7 +454,7 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
     const g=new T.ExtrudeGeometry(shape,{depth:width,bevelEnabled:false})
     const uv=g.getAttribute('uv'),verts3=g.getAttribute('position')
     for(let i=0;i<uv.count;i++)uv.setXY(i,verts3.getZ(i)/width,.5+verts3.getX(i)*.4)
-    const mesh=new T.Mesh(g,m);mesh.position.set(x,-.005,z-width/2)
+    const mesh=new T.Mesh(g,m);mesh.position.set(x,0,z-width/2)
     mesh.receiveShadow=true;route.add(mesh)
   }
   type PhotographicTree={x:number;y:number;z:number;h:number;w:number;yaw:number;tile:0|1|2|3}
@@ -472,14 +479,48 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
     mesh.visible=!!foliageMat.map
     return mesh
   }
+  // Make a continuous road and wear overlay, with real, matching depressions.
+  // Rows through the two tyre tracks are exact copies of the physics profile.
+  // Other rows fray only the outer edge so the rut does not read as a decal.
+  function laneSurface(left:number,length:number) {
+    const points:number[]=[],uv:number[]=[],colors:number[]=[],faces:number[]=[]
+    const spans=[-2.86,-1.4,-1.19,-.93,-.72,-.548,-.34,-.13,.06,.27,.548,.70,.91,1.23,1.42,2.86]
+    const width=spans.length
+    const knots=[-.48,-.39,-.33,-.22,-.06,.06,.23,.33,.39,.48]
+    function section(at:number,offset?:number){
+      for(let i=0;i<width;i++){
+        const z=spans[i]!,depth=clamp((1.22-Math.abs(z))/.48,0,1)
+        const irregular=offset===undefined||Math.abs(z)===.548?0:.044*Math.sin(i*29.34+Math.sign(offset)*7.5)
+        const x=at+(offset??0)+irregular
+        const y=offset===undefined?0:terrainHeight('pothole',offset)*depth
+        const n=points.length/3
+        points.push(x,y,z);uv.push((x-left)/length,.5-z/5.72)
+        const value=clamp(1+12*y,.18,1.22)
+        colors.push(value,value,value)
+        if(n>=width&&i)faces.push(n-width-1,n-width,n,n-width-1,n,n-1)
+      }
+    }
+    section(left)
+    for(const point of pavement)if(point.kind==='pothole')for(const u of knots)section(point.origin,u)
+    section(left+length)
+    const g=new T.BufferGeometry()
+    g.setAttribute('position',new T.Float32BufferAttribute(points,3))
+    g.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
+    g.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+    g.setIndex(faces);g.computeVertexNormals()
+    lane.vertexColors=true
+    const pavementMesh=new T.Mesh(g,lane),overlay=new T.Mesh(g.clone(),worn)
+    pavementMesh.receiveShadow=true;overlay.receiveShadow=true;overlay.position.y=.003
+    route.add(pavementMesh,overlay)
+  }
   function structure(events:readonly DepotRoadEvent[],eventDistance?:(event:DepotRoadEvent)=>number){
     const length=routeEnd+34,left=-12,end=left+length,center=left+length/2
     const orchard=routeLook==='orchard',port=routeLook==='harbor'
     repeatRoad()
     laneOverlay.repeat.x=length/17.3
     concrete.repeat.set(Math.max(1,length/3.2),.90)
-    plane(route,center,0,length,5.72,lane)
-    plane(route,center,0,length,5.72,worn,.003)
+    pavement=events.map(ev=>({origin:finite(eventDistance?.(ev)??roadDistance(ev,columnCount)),kind:ev.kind}))
+    laneSurface(left,length)
     plane(route,center,-3.57,length,1.57,slab,.074)
     plane(route,center,4.28,length,2.96,slab,.052)
     slab.color.setHex(orchard?0xa59978:port?0xc1bfb0:0xa29880)
@@ -570,34 +611,42 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
       }
       seats.computeBoundingSphere();route.add(seats)
     }
-    for(const ev of events) {
-      const x=finite(eventDistance?.(ev)??ev.time*4)
+    for(const [i,ev] of events.entries()) {
+      const crest=pavement[i]!.origin
+      const x=crest-(ev.kind==='hill'?.25:0)
       if(ev.kind==='bump'){
-        profile(x,0,ridgeRubber,4.63,[[-.46,0],[-.29,.045],[-.105,.118],[.105,.118],[.29,.045],[.46,0]])
+        profile(x,0,ridgeRubber,4.63,[-.46,-.29,-.105,.105,.29,.46].map(t=>[t,terrainHeight('bump',t)]))
         for(let i=-4;i<=4;i++){
           p(pieces,paint,[x,.119,i*.48],[.22,.011,.25])
           p(pieces,amber,[x-.196,.082,i*.48],[.191,.009,.25],box,[0,0,.376])
           p(pieces,warnDark,[x,.121,i*.48+.19],[.073,.012,.073])
         }
       }else if(ev.kind==='pothole'){
-        p(pieces,blackPaint,[x,.009,0],[1.92,.93,1],flat,[-PI/2,0,-.14])
-        p(pieces,mortar,[x+.25,.015,-.08],[1.11,.49,1],flat,[-PI/2,0,-.21])
-        for(let i=0;i<9;i++)p(pieces,curb,[x+(next()-.5)*1.25,.016,(next()-.5)*.53],[.07+next()*.10,.012,.045],box,[0,next()*PI,0])
-        for(const z of [-1.03,1.03])p(pieces,paint,[x-.37,.013,z],[.56,.019,.065],box,[0,z>0?.58:-.58,0])
+        // Broken aggregate on the lip of a sunken asphalt rut, clear of both
+        // wheel paths. The painted chevrons identify it even without shadows.
+        for(let i=0;i<25;i++){
+          const z=(next()-.5)*1.72,u=(i%2?-1:1)*(.37+next()*.085)
+          p(pieces,i%4?mortar:warnDark,[x+u,terrainHeight('pothole',u)+.008,z],
+            [.028+next()*.048,.012+next()*.013,.027+next()*.044],box,[0,next()*PI,0])
+        }
+        for(const z of [-1.49,1.49]){
+          p(pieces,paint,[x-.37,.011,z],[.71,.015,.085],box,[0,z>0?.58:-.58,0])
+          p(pieces,paint,[x+.37,.011,z],[.71,.015,.085],box,[0,z>0?-.58:.58,0])
+        }
       }else if(ev.kind==='brake'){
-        for(let i=-4;i<=4;i++)p(pieces,white,[x-.17,.009,i*.48],[.14,.012,.35])
+        for(let i=-4;i<=4;i++)p(pieces,white,[x,.009,i*.48],[.14,.012,.35])
         for(const z of [-1.88,1.88])p(pieces,paint,[x+.17,.009,z],[.47,.012,.10])
       }else{
-        profile(x,0,rampSteel,4.71,[[-1.1,0],[-.32,.086],[.25,.17],[1.10,0]])
+        profile(x,0,rampSteel,4.71,[-1.1,-.32,.25,1.10].map(t=>[t,terrainHeight('hill',t-.25)]))
         for(let i=-4;i<=4;i++){
           p(pieces,paint,[x+.25,.172,i*.48],[.11,.008,.22])
           p(pieces,amber,[x-.16,.113,i*.48],[.355,.009,.22],box,[0,0,.146])
           p(pieces,warnDark,[x-.471,.069,i*.48],[1.237,.008,.019],box,[0,0,.114])
         }
       }
-      p(shadowPieces,frame,[x,.676,-3.094],[.055,1.233,.055],cylinder)
-      p(pieces,metal,[x,.119,-3.094],[.16,.089,.16])
-      signboard(route,ev.kind.toUpperCase(),x,1.275,-3.035,.685,.685,ev.kind==='brake'?'#fff1d9':'#2d3131',ev.kind==='brake'?'#9c3c30':'#e6b650')
+      p(shadowPieces,frame,[crest,.676,-3.094],[.055,1.233,.055],cylinder)
+      p(pieces,metal,[crest,.119,-3.094],[.16,.089,.16])
+      signboard(route,ev.kind.toUpperCase(),crest,1.275,-3.035,.685,.685,ev.kind==='brake'?'#fff1d9':'#2d3131',ev.kind==='brake'?'#9c3c30':'#e6b650')
     }
     const endX=routeEnd
     for(let i=-10;i<=10;i++)for(let j=0;j<2;j++)
@@ -702,24 +751,29 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
       p(list,cartBody,[rear-.013,.509,z],[.076,.126,.076],cylinder,[0,0,.188])
       p(list,inset,[rear-.025,.57,z],[.077,.014,.077],cylinder,[0,0,.188])
     }
-    wheels=[]
-    for(const x of [-length*.35,length*.35])for(const z of [-.548,.548]){
-      const wheel=new T.Group(),layers:Piece[]=[]
-      wheel.position.set(x,.166,z)
-      // Fixed forks; the tyre and dished metal centre rotate round the pin.
-      p(list,alloy,[x+.042,.347,z],[.226,.029,.204],box)
-      for(const side of [-1,1]){
-        p(list,alloy,[x,.166,z+side*.082-.008],[1,1,1],fork)
-        p(list,steel,[x,.166,z+side*.098],[.059,.021,.059],hex,axial)
+    axles=[]
+    for(const x of [-wheelOffset(columnCount),wheelOffset(columnCount)]){
+      const pin=new T.Group(),forks=new T.Group(),tyres=new T.Group()
+      const forkParts:Piece[]=[],layers:Piece[]=[]
+      pin.position.set(x,.166,0)
+      // Body-mounted yokes; both pairs of steerable fork blades meet the pin.
+      for(const z of [-.548,.548]){
+        p(list,alloy,[x+.042,.347,z],[.226,.029,.204],box)
+        for(const side of [-1,1]){
+          p(forkParts,alloy,[0,0,z+side*.082-.008],[1,1,1],fork)
+          p(forkParts,steel,[0,0,z+side*.098],[.059,.021,.059],hex,axial)
+        }
+        p(layers,rubber,[0,0,z],[.332,.134,.332],tyre,axial)
+        p(layers,inset,[0,0,z],[.225,.136,.225],pressedHub,axial)
+        p(layers,alloy,[0,0,z],[.105,.145,.105],cylinder,axial)
+        for(let i=0;i<5;i++){
+          const a=i*PI*2/5
+          p(layers,inset,[Math.cos(a)*.087,Math.sin(a)*.087,z+Math.sign(z)*.064],[.027,.009,.027],hex,axial)
+        }
       }
-      p(layers,rubber,[0,0,0],[.332,.134,.332],tyre,axial)
-      p(layers,inset,[0,0,0],[.225,.136,.225],pressedHub,axial)
-      p(layers,alloy,[0,0,0],[.105,.145,.105],cylinder,axial)
-      for(let i=0;i<5;i++){
-        const a=i*PI*2/5
-        p(layers,inset,[Math.cos(a)*.087,Math.sin(a)*.087,Math.sign(z)*.064],[.027,.009,.027],hex,axial)
-      }
-      mergeProps(wheel,layers,1);wheels.push(wheel);cart.add(wheel)
+      mergeProps(forks,forkParts,1);mergeProps(tyres,layers,1)
+      pin.add(forks,tyres);cart.add(pin)
+      axles.push({x,pin,forks,tyres})
     }
     mergeProps(cart,list)
     deckContact=new T.InstancedMesh(new T.PlaneGeometry(1,1),fakeShadowMat,48)
@@ -988,14 +1042,13 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
       }
     }
     mergeProps(group,list)
-    const indicator=new T.Mesh(new T.BoxGeometry(W*.70,.018,D*.022),damage)
-    indicator.position.set(0,0,D*.508);indicator.rotation.z=.31;indicator.visible=false
-    group.add(indicator);cargoRoot.add(group)
-    cargoNodes.set(spec.id,{group,w,h,spec:key,broken:indicator})
+    cargoRoot.add(group)
+    cargoNodes.set(spec.id,{group,w,h,spec:key})
   }
 
   function setScenario(s:DepotScenario,eventDistance?:(event:DepotRoadEvent)=>number){
     if(dead)return
+    damageFX.reset()
     finish(route);finish(cart)
     for(const m of ownedCargoMats){m.dispose();mats.delete(m)}ownedCargoMats.clear();paperCargoMats.clear()
     route=new T.Group();cart=new T.Group();scene.add(route,cart)
@@ -1010,11 +1063,7 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
     routeEnd=Math.max(13,finite(s.duration,8)*4)
     structure(s.road,eventDistance)
     buildCart(columnCount*cell+.11)
-    for(let i=0;i<wheels.length;i++){
-      const {x,z}=wheels[i].position
-      wheelContacts.setMatrixAt(i,makeMatrix([x,.015,z],[.51,.34,1],[-PI/2,0,0]))
-    }
-    wheelContacts.instanceMatrix.needsUpdate=true;wheelContacts.computeBoundingSphere()
+    wheelContacts.count=axles.length*2
     panorama.compose(camera,routeLook)
     for(const spec of s.cargo)createCargo(spec)
     shadow.scale.set(columnCount*cell+.37,1.55,1)
@@ -1088,6 +1137,38 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
     if(x<0||x>=columnCount||y<0||y>=rowCount)return null
     return {x,y}
   }
+  function rollAxles(frame:DepotFrame,distance:number,shift:number){
+    const angle=cart.rotation.z,cos=Math.cos(angle),sin=Math.sin(angle)
+    wheelContacts.position.x=distance
+    let stamp=0
+    for(const {x,pin,forks,tyres} of axles){
+      const world=distance+x
+      let grade=0,roadY=0
+      for(const {origin,kind} of pavement){
+        const u=world-origin
+        if(u< -1.36||u>1.12)continue
+        roadY=terrainHeight(kind,u)
+        grade=Math.atan2(terrainHeight(kind,u+.05)-terrainHeight(kind,u-.05),.10)
+        break
+      }
+      const sample=x>0?frame.cart.frontY:frame.cart.rearY
+      // 30 Hz interpolated samples can miss a narrow crest between ticks.
+      // Reproject the unsprung pin, not the sprung chassis, at display time.
+      const lift=sample===undefined?roadY:clamp(finite(sample,roadY),roadY-.001,roadY+.001)
+      // Inverse body transform: tyres roll on the street, not through it,
+      // while the loaded chassis pitches and the springs compress independently.
+      const dx=x-shift,dy=.166+lift-cart.position.y
+      pin.position.set(cos*dx+sin*dy,cos*dy-sin*dx,0)
+      const upperX=x-pin.position.x,upperY=.347-pin.position.y
+      forks.rotation.z=-Math.atan2(upperX,upperY)
+      forks.scale.y=Math.hypot(upperX,upperY)/.181
+      tyres.rotation.z=-distance/.166-angle
+      for(const z of [-.548,.548]){
+        wheelContacts.setMatrixAt(stamp++,makeMatrix([x,roadY+.014,z],[.43,.33,1],[-PI/2,-grade,0]))
+      }
+    }
+    wheelContacts.instanceMatrix.needsUpdate=true
+  }
   function render(frame:DepotFrame,dt=1/60){
     if(dead)return
     resize()
@@ -1095,26 +1176,26 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
     cart.position.set(x+shift,clamp(finite(frame.cart.y),-.08,1.7),0)
     cart.rotation.z=clamp(finite(frame.cart.tilt),-.49,.49)
     shadow.position.x=x+shift
-    wheelContacts.position.x=x+shift
-    wheelContactMat.opacity=clamp(1-cart.position.y*3.9,0,1)
     shadow.material.opacity=clamp(.64-cart.position.y*.37,.22,.68)
-    for(const wheel of wheels)wheel.rotation.z=-x/.166
+    rollAxles(frame,x,shift)
     for(const node of cargoNodes.values())node.group.visible=false
     deckContact.count=0
+    damageFX.begin(frame.t,cart,cell,columnCount,quality==='low'||cssWidth<550,reduced)
     for(const pose of frame.cargo){
       const v=cargoNodes.get(pose.id);if(!v)continue
       const odd=pose.turn%2===1,w=odd?v.h:v.w,h=odd?v.w:v.h
       v.group.visible=Math.abs(finite(pose.x))<columnCount+5&&finite(pose.y)>-3
       v.group.position.set((finite(pose.x)+w/2-columnCount/2)*cell,
-        DECK+(finite(pose.y)+h/2)*cell,pose.fallen?.032:0)
+        DECK+(finite(pose.y)+h/2)*cell,pose.fallen?.85*clamp((frame.t-(pose.fallAt??frame.t))/.38,0,1):0)
       v.group.rotation.z=-pose.turn*PI*.5+clamp(finite(pose.tilt),-1.6,1.6)
-      v.broken.visible=!!pose.broken
+      damageFX.cargo(pose,v.group,v.w,v.h)
       if(!pose.fallen&&pose.y<.13&&deckContact.count<48){
         const x=v.group.position.x
         const width=Math.min((w+.53)*cell,columnCount*cell-2*Math.abs(x))
         if(width>0)deckContact.setMatrixAt(deckContact.count++,makeMatrix([x,.493,0],[width,.99,1],[-PI/2,0,0]))
       }
     }
+    damageFX.end()
     if(deckContact.count)deckContact.instanceMatrix.needsUpdate=true
     const portrait=camera.aspect<.79, targetX=x+(portrait?.82:1.16)
     const cameraX=x-(portrait?2.48:2.9)
@@ -1128,7 +1209,7 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
     camera.lookAt(CAM_TARGET.set(aimX,aimY,0))
     sun.position.set(x-5.8,6.4,3.3)
     sun.target.position.set(x+1.6,0,0)
-    panorama.travel(x/routeEnd)
+    panorama.travel(reduced?0:x/routeEnd)
     renderer.render(scene,camera)
   }
   function setQuality(next:'low'|'balanced'){quality=next;resize()}
@@ -1140,6 +1221,7 @@ export function createLastBumpView(canvas:HTMLCanvasElement, options:DepotViewOp
   function dispose(){
     if(dead)return
     dead=true
+    damageFX.dispose()
     finish(route);finish(cart);shadow.geometry.dispose()
     for(const g of bases)g.dispose()
     for(const m of mats)m.dispose()
