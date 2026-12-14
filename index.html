@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#151a18">
+  <meta name="description" content="Pack a freight cart, ride the rough route, and see what survives.">
+  <title>Last Bump — Pack the Cart</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<main id="last-bump" aria-label="Last Bump" data-screen="menu">
+  <section id="menu-screen" class="screen front" aria-labelledby="game-title">
+    <picture class="front-art" aria-hidden="true">
+      <source id="title-art-mobile" media="(max-width: 640px) and (orientation: portrait)" srcset="./art/title-phone.webp">
+      <img id="title-art" alt="" src="./art/title.webp" fetchpriority="high" decoding="sync">
+    </picture>
+    <div class="front-content">
+      <header class="front-heading">
+        <h1 id="game-title">Last Bump</h1>
+        <p id="game-promise">Load the cart. Survive the bump.</p>
+      </header>
+      <div class="front-actions">
+        <button type="button" id="play" class="action primary">Load the cart</button>
+      </div>
+      <details id="route-picker" class="route-picker" hidden>
+        <summary id="route-summary">Change route</summary>
+        <div id="route-options" class="route-options" role="radiogroup" aria-label="Delivery route"></div>
+      </details>
+      <nav aria-label="Main menu" class="front-links">
+        <button type="button" id="menu-help" class="quiet">How to play</button>
+        <button type="button" id="menu-settings" class="quiet">Settings</button>
+      </nav>
+      <p id="menu-status" class="status" role="status"></p>
+      <noscript>Enable JavaScript to play Last Bump.</noscript>
+    </div>
+  </section>
+
+  <section id="game-screen" class="screen game" aria-label="Game" hidden inert>
+    <canvas id="arena" tabindex="-1" aria-label="Cart and route" aria-describedby="game-controls-description"></canvas>
+    <p id="game-controls-description" class="sr">View your cart and watch how your cargo moves on the road.</p>
+    <div class="game-top">
+      <p id="game-route" class="game-route" hidden></p>
+      <button type="button" id="pause" class="hud-pause" aria-label="Pause game" title="Pause game">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5v10M13 5v10"/></svg>
+        <span>Pause</span>
+      </button>
+    </div>
+
+    <section id="load-panel" class="load-panel" aria-labelledby="load-title" hidden>
+      <header class="load-heading">
+        <h2 id="load-title">Load the cart</h2>
+        <p id="load-count"></p>
+      </header>
+      <p id="load-hint" class="load-hint">Pick cargo, then tap a column to drop it.</p>
+      <div id="deck-grid" class="deck-grid" tabindex="0" aria-label="Packing deck" aria-describedby="load-hint deck-keys">
+        <div id="deck-cells" class="deck-cells" aria-hidden="true"></div>
+        <div id="deck-columns" class="deck-columns"></div>
+      </div>
+      <p id="deck-keys" class="sr">Use Left and Right to pick a column, R to rotate and Enter to place. Escape opens the menu.</p>
+      <div class="deck-ends" aria-hidden="true"><span>Rear</span><span>Front</span></div>
+      <div id="cargo-tray" class="cargo-tray" aria-label="Cargo"></div>
+      <p id="load-status" class="status load-status" role="status"></p>
+      <div class="load-actions">
+        <button type="button" id="rotate" class="action secondary" disabled>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 9a6 6 0 1 1 2 6M4 4v5h5"/></svg>
+          <span>Rotate</span>
+        </button>
+        <button type="button" id="undo" class="action secondary" disabled>Undo</button>
+        <button type="button" id="ride" class="action primary" disabled>Ride route</button>
+      </div>
+    </section>
+
+    <section id="hud" class="hud" aria-label="Delivery status" hidden>
+      <div class="hud-stats" id="hud-stats"></div>
+      <p id="game-status" class="hud-status status" role="status"></p>
+      <footer class="hud-dock">
+        <div id="hud-meter" class="hud-meter" hidden>
+          <label id="hud-meter-label" for="hud-progress"></label>
+          <progress id="hud-progress" max="1" value="0"></progress>
+        </div>
+        <div id="rescue-controls" class="rescue-controls" aria-label="Rescue choices" hidden></div>
+      </footer>
+    </section>
+  </section>
+
+  <section id="loading-screen" class="screen loading" hidden aria-labelledby="loading-title">
+    <div class="loading-copy">
+      <h2 id="loading-title">Last Bump</h2>
+      <p id="loading-status" role="status" tabindex="-1"></p>
+    </div>
+  </section>
+
+  <section id="results-screen" class="screen results" hidden inert aria-labelledby="result-title">
+    <div class="result-sheet">
+      <p id="result-route" class="result-route"></p>
+      <h2 id="result-title" tabindex="-1"></h2>
+      <p id="result-note"></p>
+      <dl id="result-stats"></dl>
+      <ul id="result-detail" class="result-detail"></ul>
+      <p id="result-status" class="status" role="status"></p>
+      <div class="result-actions">
+        <button type="button" id="edit-load" class="action primary" hidden>Fix the load</button>
+        <button type="button" id="again" class="action secondary">Try again</button>
+        <button type="button" id="watch-run" class="quiet">Watch run</button>
+        <button type="button" id="result-menu" class="quiet">Main menu</button>
+      </div>
+      <div id="rescue-actions" class="rescue-actions" hidden>
+        <button type="button" id="share-rescue" class="action secondary">Share rescue challenge</button>
+        <button type="button" id="copy-rescue" class="quiet">Copy link</button>
+      </div>
+      <div id="rescue-share" class="rescue-share" hidden>
+        <label for="rescue-url">Rescue challenge link</label>
+        <input id="rescue-url" type="url" readonly>
+      </div>
+    </div>
+  </section>
+</main>
+
+<dialog id="help-dialog" aria-labelledby="help-title">
+  <div class="dialog-frame">
+    <header>
+      <h2 id="help-title">How to play</h2>
+      <button type="button" class="close" data-close aria-label="Close help"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+    </header>
+    <div id="help-content" class="dialog-scroll help-content">
+      <p>Choose a route and fit the cargo on the deck. Then take the cart downhill and try to deliver everything.</p>
+      <dl>
+        <dt>Place cargo</dt>
+        <dd>Select a piece, then tap a column. Cargo drops to the lowest supported spot.</dd>
+        <dt>Rotate</dt>
+        <dd>Tap <strong>Rotate</strong> or press <kbd>R</kbd> to turn the selected piece 90°.</dd>
+        <dt>Play by keyboard</dt>
+        <dd>Tab to the packing deck, use <kbd>←</kbd> and <kbd>→</kbd> to choose a column, then press <kbd>Enter</kbd>.</dd>
+        <dt>Ride</dt>
+        <dd>Watch what happens to your load. The rough spots on the route can shift or damage cargo.</dd>
+      </dl>
+    </div>
+    <footer><button type="button" class="action primary" data-close>Done</button></footer>
+  </div>
+</dialog>
+<dialog id="settings-dialog" aria-labelledby="settings-title">
+  <div class="dialog-frame">
+    <header>
+      <h2 id="settings-title">Settings</h2>
+      <button type="button" class="close" data-close aria-label="Close settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+    </header>
+    <div class="dialog-scroll options">
+      <label id="sound-option" hidden><span>Sound</span><input type="checkbox" id="setting-sound"></label>
+      <label><span>Reduce motion</span><input type="checkbox" id="setting-motion"></label>
+      <label id="quality-option" hidden><span>Graphics</span><select id="setting-quality"><option value="low">Low</option><option value="balanced">Balanced</option></select></label>
+    </div>
+    <footer><button type="button" class="action primary" data-close>Done</button></footer>
+  </div>
+</dialog>
+<dialog id="pause-dialog" aria-labelledby="pause-title">
+  <div class="dialog-frame">
+    <header>
+      <h2 id="pause-title">Paused</h2>
+      <button type="button" class="close" data-close aria-label="Resume game"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+    </header>
+    <div class="dialog-scroll pause-actions">
+      <button type="button" id="resume" class="action primary" data-close>Resume</button>
+      <button type="button" id="pause-help" class="quiet">How to play</button>
+      <button type="button" id="pause-settings" class="quiet">Settings</button>
+      <button type="button" id="pause-menu" class="quiet">Main menu</button>
+    </div>
+  </div>
+</dialog>
+<script type="module" src="./src/main.ts"></script>
+</body>
+</html>
